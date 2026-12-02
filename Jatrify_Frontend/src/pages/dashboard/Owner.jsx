@@ -1,0 +1,304 @@
+import { useCallback, useEffect, useState } from "react";
+import Icon from "../../components/Icons";
+import VehicleArt from "../../components/VehicleArt";
+import { Avatar, Confirm, Empty, FormError, Modal, PageLoading, RouteMini, Spinner, Stars, Stat, Status, useToast } from "../../components/ui";
+import { useAuth } from "../../auth/AuthProvider";
+import { api, enc } from "../../lib/api";
+import { dateTime, taka, timeAgo, plural } from "../../lib/format";
+import { rideTypes, typesById } from "../../lib/pricing";
+import useTitle from "../../hooks/useTitle";
+import { PageHead } from "./DashboardLayout";
+import { conditionBadge } from "./Driver";
+
+// ---------------------------------------------------------------------------
+// Fleet: vehicles
+// ---------------------------------------------------------------------------
+function AddVehicle({ onClose, onDone }) {
+  const { user } = useAuth();
+  const [form, setForm] = useState({ type: "go", model: "", plate: "", color: "", year: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  return (
+    <Modal title="Add a vehicle" onClose={onClose} width={600}>
+      <form className="stack lg" onSubmit={async (e) => {
+        e.preventDefault(); setBusy(true); setError("");
+        try { await api("/vehicles", { method: "POST", body: { ownerEmail: user.email, ...form } }); onDone(); onClose(); }
+        catch (err) { setError(err.message); }
+        setBusy(false);
+      }}>
+        <div className="stack sm">
+          <span className="label">Vehicle type</span>
+          <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(92px, 1fr))", gap: 8 }}>
+            {rideTypes.map((t) => (
+              <button type="button" key={t.id} className={`role-card ${form.type === t.id ? "selected" : ""}`} style={{ padding: "10px 6px" }} onClick={() => setForm((f) => ({ ...f, type: t.id }))}>
+                <div className="vart"><VehicleArt type={t.id} /></div><b>{t.short}</b>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="grid two">
+          <div className="field"><label className="label" htmlFor="vmodel">Make & model</label>
+            <input id="vmodel" className="input" value={form.model} onChange={set("model")} placeholder="Toyota Axio" required /></div>
+          <div className="field"><label className="label" htmlFor="vplate">Registration (BRTA) number</label>
+            <input id="vplate" className="input mono" value={form.plate} onChange={set("plate")} placeholder="DHAKA METRO-GA 12-3456" required /></div>
+        </div>
+        <div className="grid two">
+          <div className="field"><label className="label" htmlFor="vcolor">Colour</label>
+            <input id="vcolor" className="input" value={form.color} onChange={set("color")} placeholder="White" /></div>
+          <div className="field"><label className="label" htmlFor="vyear">Year</label>
+            <input id="vyear" className="input" type="number" min="1990" max="2030" value={form.year} onChange={set("year")} placeholder="2019" /></div>
+        </div>
+        <div className="panel small text-2"><Icon name="info" size={16} style={{ color: "var(--gold)", verticalAlign: "-3px", marginRight: 6 }} />The Jatrify team reviews every vehicle. Once approved, drivers can apply to drive it.</div>
+        <FormError error={error} />
+        <button className="btn btn-gold btn-lg" disabled={busy}>{busy ? <Spinner /> : "Submit for approval"}</button>
+      </form>
+    </Modal>
+  );
+}
+
+export function Fleet() {
+  useTitle("Fleet");
+  const { user } = useAuth();
+  const toast = useToast();
+  const [vehicles, setVehicles] = useState(null);
+  const [stats, setStats] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [confirm, setConfirm] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const [v, s] = await Promise.all([api(`/vehicles?owner=${enc(user.email)}`), api(`/stats/owner/${enc(user.email)}`)]);
+      setVehicles(v); setStats(s);
+    } catch (err) { setError(err.message); }
+  }, [user.email]);
+  useEffect(() => { load(); }, [load]);
+
+  if (!vehicles && !error) return <PageLoading />;
+  const shown = (vehicles || []).filter((v) => filter === "all" || v.status === filter || (filter === "nodriver" && v.status === "approved" && !v.driverEmail));
+
+  return (
+    <>
+      <PageHead title="Your fleet" sub="Add vehicles, track approvals and see who's driving.">
+        <button className="btn btn-gold" onClick={() => setAdding(true)}><Icon name="plus" />Add vehicle</button>
+      </PageHead>
+      <FormError error={error} />
+      {stats && (
+        <div className="grid four" style={{ marginBottom: 24 }}>
+          <Stat label="Fleet earnings" value={taka(stats.earnings)} icon="wallet" accent hint={plural(stats.trips, "completed trip")} />
+          <Stat label="Vehicles" value={stats.vehicles} icon="car" hint={`${stats.approved} approved · ${stats.pending} pending`} />
+          <Stat label="Active drivers" value={stats.drivers} icon="users" />
+          <Stat label="Applications to review" value={stats.pendingApplications} icon="inbox" />
+        </div>
+      )}
+      <div className="chips" style={{ marginBottom: 16 }}>
+        {[["all", "All"], ["approved", "Approved"], ["pending", "Pending review"], ["nodriver", "Needs a driver"], ["rejected", "Rejected"]].map(([k, l]) => (
+          <button key={k} className={`chip ${filter === k ? "active" : ""}`} onClick={() => setFilter(k)}>{l}</button>
+        ))}
+      </div>
+      {vehicles.length === 0 ? (
+        <Empty icon="car" title="Add your first vehicle" action={<button className="btn btn-gold" onClick={() => setAdding(true)}><Icon name="plus" />Add vehicle</button>}>
+          List a car, CNG, bike or van. After approval, drivers can apply to drive it.
+        </Empty>
+      ) : shown.length === 0 ? <p className="muted">No vehicles match this filter.</p> : (
+        <div className="grid three">
+          {shown.map((v) => (
+            <div key={v._id} className="vehicle-card">
+              <div className="art"><VehicleArt type={v.type} /></div>
+              <div className="row between top">
+                <div><div className="bold" style={{ fontSize: 17 }}>{v.model}</div><div className="tiny muted">{typesById[v.type]?.name} · {v.color || "—"}{v.year ? ` · ${v.year}` : ""}</div></div>
+                <Status status={v.status} />
+              </div>
+              <span className="plate" style={{ alignSelf: "flex-start" }}>{v.plate}</span>
+              {v.status === "rejected" && v.reviewNote && <p className="small" style={{ color: "var(--red)" }}>{v.reviewNote}</p>}
+              {v.driverEmail ? (
+                <div className="panel row" style={{ padding: "10px 12px" }}>
+                  <Avatar name={v.driverName} photo={v.driverPhoto} size="sm" />
+                  <div className="grow"><div className="small bold">{v.driverName}</div><div className="tiny muted">{v.driverPhone || v.driverEmail}</div></div>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setConfirm({ kind: "unassign", v })}>Remove</button>
+                </div>
+              ) : v.status === "approved" ? (
+                <div className="small muted row" style={{ gap: 6 }}><Icon name="users" size={16} />No driver yet. Applications appear under Drivers.</div>
+              ) : v.status === "pending" ? (
+                <div className="small muted row" style={{ gap: 6 }}><Icon name="clock" size={16} />Waiting for Jatrify to approve.</div>
+              ) : null}
+              <button className="btn btn-ghost btn-sm" style={{ alignSelf: "flex-start", color: "var(--muted)" }} onClick={() => setConfirm({ kind: "delete", v })}><Icon name="trash" />Delete vehicle</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {adding && <AddVehicle onClose={() => setAdding(false)} onDone={() => { toast.success("Vehicle submitted", "We'll review it shortly."); load(); }} />}
+      {confirm && (
+        <Confirm danger
+          title={confirm.kind === "delete" ? `Delete ${confirm.v.model}?` : `Remove ${confirm.v.driverName} from this vehicle?`}
+          message={confirm.kind === "delete" ? "The vehicle is removed from your fleet and its driver is unassigned. Past trips stay in your history." : "They'll go offline and can no longer take rides in this vehicle."}
+          confirmLabel={confirm.kind === "delete" ? "Delete" : "Remove driver"}
+          onClose={() => setConfirm(null)}
+          onConfirm={async () => {
+            try {
+              if (confirm.kind === "delete") await api(`/vehicles/${confirm.v._id}?owner=${enc(user.email)}`, { method: "DELETE" });
+              else await api(`/vehicles/${confirm.v._id}/unassign`, { method: "PATCH", body: { ownerEmail: user.email } });
+              toast.success(confirm.kind === "delete" ? "Vehicle deleted" : "Driver removed"); load();
+            } catch (err) { toast.error("Couldn't do that", err.message); }
+          }} />
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Drivers: applications
+// ---------------------------------------------------------------------------
+export function FleetDrivers() {
+  useTitle("Drivers");
+  const { user } = useAuth();
+  const toast = useToast();
+  const [apps, setApps] = useState(null);
+  const [busy, setBusy] = useState("");
+  const load = useCallback(() => api(`/applications?owner=${enc(user.email)}`).then(setApps).catch(() => setApps([])), [user.email]);
+  useEffect(() => { load(); }, [load]);
+  if (!apps) return <PageLoading />;
+
+  const answer = async (a, status) => {
+    setBusy(a._id + status);
+    try { await api(`/applications/${a._id}`, { method: "PATCH", body: { ownerEmail: user.email, status } }); toast.success(status === "approved" ? `${a.driverName} can now drive the ${a.vehicle.model}` : "Application declined"); load(); }
+    catch (err) { toast.error("Couldn't update", err.message); }
+    setBusy("");
+  };
+  const pending = apps.filter((a) => a.status === "pending");
+  const past = apps.filter((a) => a.status !== "pending");
+
+  return (
+    <>
+      <PageHead title="Drivers" sub="Choose who drives your vehicles." />
+      <h3 style={{ fontSize: 18, marginBottom: 12 }}>Waiting for you ({pending.length})</h3>
+      {pending.length === 0 ? <Empty icon="inbox" title="No new applications">When drivers apply to drive one of your approved vehicles, they'll appear here.</Empty> : (
+        <div className="grid two">
+          {pending.map((a) => (
+            <div key={a._id} className="card stack">
+              <div className="driver-card">
+                <Avatar name={a.driverName} photo={a.driverPhoto} size="lg" />
+                <div className="grow"><div className="bold" style={{ fontSize: 17 }}>{a.driverName}</div><div className="small muted">{a.driverPhone || a.driverEmail}</div></div>
+                <span className="tiny muted">{timeAgo(a.createdAt)}</span>
+              </div>
+              <div>
+                <div className="info-row"><span>Wants to drive</span><span>{a.vehicle.model} · <span className="mono small">{a.vehicle.plate}</span></span></div>
+                <div className="info-row"><span>Licence</span><span className="mono">{a.licenseNo}</span></div>
+                <div className="info-row"><span>Experience</span><span>{a.experienceYears} year{a.experienceYears === 1 ? "" : "s"}</span></div>
+              </div>
+              {a.note && <p className="small text-2 panel">“{a.note}”</p>}
+              <div className="row">
+                <button className="btn btn-gold grow" disabled={!!busy} onClick={() => answer(a, "approved")}>{busy === a._id + "approved" ? <Spinner /> : "Approve"}</button>
+                <button className="btn btn-danger" disabled={!!busy} onClick={() => answer(a, "rejected")}>Decline</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {past.length > 0 && (
+        <>
+          <h3 style={{ fontSize: 18, margin: "28px 0 12px" }}>History</h3>
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Driver</th><th>Vehicle</th><th>Applied</th><th>Status</th></tr></thead>
+              <tbody>{past.map((a) => (
+                <tr key={a._id}>
+                  <td><div className="row" style={{ gap: 8 }}><Avatar name={a.driverName} photo={a.driverPhoto} size="sm" />{a.driverName}</div></td>
+                  <td className="small">{a.vehicle.model} <span className="muted mono">{a.vehicle.plate}</span></td>
+                  <td className="small muted">{dateTime(a.createdAt)}</td>
+                  <td><Status status={a.status} /></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Reports & trips
+// ---------------------------------------------------------------------------
+export function FleetReports() {
+  useTitle("Vehicle reports");
+  const { user } = useAuth();
+  const [reports, setReports] = useState(null);
+  useEffect(() => { api(`/reports?owner=${enc(user.email)}`).then(setReports).catch(() => setReports([])); }, [user.email]);
+  if (!reports) return <PageLoading />;
+  return (
+    <>
+      <PageHead title="Vehicle reports" sub="Condition updates your drivers send after their shifts." />
+      {reports.length === 0 ? <Empty icon="clipboard" title="No reports yet">Drivers can send a report from their “My vehicle” page.</Empty> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>When</th><th>Vehicle</th><th>Driver</th><th>Condition</th><th>Fuel</th><th>Odometer</th><th>Notes</th></tr></thead>
+            <tbody>{reports.map((r) => (
+              <tr key={r._id}>
+                <td className="small muted" style={{ whiteSpace: "nowrap" }}>{dateTime(r.createdAt)}</td>
+                <td className="small">{r.vehicle.model}<div className="tiny muted mono">{r.vehicle.plate}</div></td>
+                <td className="small">{r.driverName}</td>
+                <td>{conditionBadge(r.condition)}</td>
+                <td style={{ minWidth: 110 }}><div className="progress" style={{ height: 6 }}><div style={{ width: `${r.fuel}%` }} /></div><div className="tiny muted" style={{ marginTop: 4 }}>{r.fuel}%</div></td>
+                <td className="small">{r.odometer ? `${r.odometer.toLocaleString()} km` : "—"}</td>
+                <td className="small text-2" style={{ maxWidth: 260 }}>{r.note || "—"}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function FleetTrips() {
+  useTitle("Trips & earnings");
+  const { user } = useAuth();
+  const [rides, setRides] = useState(null);
+  useEffect(() => { api(`/rides?owner=${enc(user.email)}`).then(setRides).catch(() => setRides([])); }, [user.email]);
+  if (!rides) return <PageLoading />;
+  const done = rides.filter((r) => r.status === "completed");
+  const byVehicle = {};
+  for (const r of done) { const k = r.vehicle?.plate || "—"; byVehicle[k] = byVehicle[k] || { model: r.vehicle?.model, type: r.type, trips: 0, total: 0 }; byVehicle[k].trips += 1; byVehicle[k].total += r.gross ?? r.fare; }
+  return (
+    <>
+      <PageHead title="Trips & earnings" sub="Every trip your vehicles have taken." />
+      <div className="grid three" style={{ marginBottom: 24 }}>
+        <Stat label="Total fares" value={taka(done.reduce((s, r) => s + (r.gross ?? r.fare), 0))} icon="wallet" accent />
+        <Stat label="Completed trips" value={done.length} icon="route" />
+        <Stat label="Trips in progress" value={rides.filter((r) => ["accepted", "ongoing"].includes(r.status)).length} icon="car" />
+      </div>
+      {Object.keys(byVehicle).length > 0 && (
+        <div className="grid four" style={{ marginBottom: 24 }}>
+          {Object.entries(byVehicle).map(([plate, v]) => (
+            <div key={plate} className="card tight stack sm">
+              <div className="row between"><b className="small">{v.model}</b><span className="tiny muted">{typesById[v.type]?.short}</span></div>
+              <div className="tiny muted mono">{plate}</div>
+              <div className="row between"><span className="bold" style={{ fontSize: 20 }}>{taka(v.total)}</span><span className="tiny muted">{plural(v.trips, "trip")}</span></div>
+            </div>
+          ))}
+        </div>
+      )}
+      {rides.length === 0 ? <Empty icon="route" title="No trips yet">Once your drivers start accepting rides, they'll show up here.</Empty> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>When</th><th>Trip</th><th>Vehicle</th><th>Driver</th><th>Status</th><th>Rating</th><th>Fare</th></tr></thead>
+            <tbody>{rides.map((r) => (
+              <tr key={r._id}>
+                <td className="small muted" style={{ whiteSpace: "nowrap" }}>{dateTime(r.createdAt)}</td>
+                <td style={{ minWidth: 200 }}><RouteMini pickup={r.pickup.name} dropoff={r.dropoff.name} stops={(r.stops || []).map((p) => p.name)} /></td>
+                <td className="small">{r.vehicle?.model}<div className="tiny muted mono">{r.vehicle?.plate}</div></td>
+                <td className="small">{r.driverName}</td>
+                <td><Status status={r.status} /></td>
+                <td>{r.rating ? <Stars value={r.rating} size={13} /> : <span className="muted small">—</span>}</td>
+                <td><b>{taka(r.gross ?? r.fare)}</b></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}

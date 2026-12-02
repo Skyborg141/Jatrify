@@ -1,0 +1,342 @@
+{
+ "city": "Dhaka",
+ "places": [
+  {
+   "id": "airport",
+   "name": "Hazrat Shahjalal Int'l Airport",
+   "area": "Airport",
+   "lat": 23.8433,
+   "lng": 90.3978
+  },
+  {
+   "id": "uttara",
+   "name": "Uttara Sector 7",
+   "area": "Uttara",
+   "lat": 23.8728,
+   "lng": 90.3984
+  },
+  {
+   "id": "kuril",
+   "name": "Kuril Bishwa Road",
+   "area": "Kuril",
+   "lat": 23.8183,
+   "lng": 90.421
+  },
+  {
+   "id": "jfp",
+   "name": "Jamuna Future Park",
+   "area": "Kuril",
+   "lat": 23.8134,
+   "lng": 90.4243
+  },
+  {
+   "id": "bashundhara",
+   "name": "Bashundhara R/A",
+   "area": "Bashundhara",
+   "lat": 23.8193,
+   "lng": 90.4526
+  },
+  {
+   "id": "baridhara",
+   "name": "Baridhara",
+   "area": "Baridhara",
+   "lat": 23.8009,
+   "lng": 90.4213
+  },
+  {
+   "id": "notunbazar",
+   "name": "Notun Bazar",
+   "area": "Badda",
+   "lat": 23.7975,
+   "lng": 90.423
+  },
+  {
+   "id": "gulshan2",
+   "name": "Gulshan 2 Circle",
+   "area": "Gulshan",
+   "lat": 23.7948,
+   "lng": 90.4143
+  },
+  {
+   "id": "banani",
+   "name": "Banani Road 11",
+   "area": "Banani",
+   "lat": 23.7937,
+   "lng": 90.4066
+  },
+  {
+   "id": "gulshan1",
+   "name": "Gulshan 1 Circle",
+   "area": "Gulshan",
+   "lat": 23.7808,
+   "lng": 90.4161
+  },
+  {
+   "id": "mohakhali",
+   "name": "Mohakhali Bus Terminal",
+   "area": "Mohakhali",
+   "lat": 23.7781,
+   "lng": 90.4057
+  },
+  {
+   "id": "badda",
+   "name": "Merul Badda",
+   "area": "Badda",
+   "lat": 23.7731,
+   "lng": 90.4258
+  },
+  {
+   "id": "bracu",
+   "name": "BRAC University",
+   "area": "Merul Badda",
+   "lat": 23.7726,
+   "lng": 90.4255
+  },
+  {
+   "id": "rampura",
+   "name": "Rampura Bridge",
+   "area": "Rampura",
+   "lat": 23.7613,
+   "lng": 90.4209
+  },
+  {
+   "id": "mirpur10",
+   "name": "Mirpur 10 Circle",
+   "area": "Mirpur",
+   "lat": 23.8069,
+   "lng": 90.3687
+  },
+  {
+   "id": "stadium",
+   "name": "Sher-e-Bangla Stadium",
+   "area": "Mirpur",
+   "lat": 23.8069,
+   "lng": 90.3634
+  },
+  {
+   "id": "mirpur1",
+   "name": "Mirpur 1",
+   "area": "Mirpur",
+   "lat": 23.7956,
+   "lng": 90.3537
+  },
+  {
+   "id": "gabtoli",
+   "name": "Gabtoli Bus Terminal",
+   "area": "Gabtoli",
+   "lat": 23.7836,
+   "lng": 90.3446
+  },
+  {
+   "id": "agargaon",
+   "name": "Agargaon",
+   "area": "Agargaon",
+   "lat": 23.7781,
+   "lng": 90.377
+  },
+  {
+   "id": "shyamoli",
+   "name": "Shyamoli",
+   "area": "Shyamoli",
+   "lat": 23.7743,
+   "lng": 90.3655
+  },
+  {
+   "id": "mohammadpur",
+   "name": "Mohammadpur Town Hall",
+   "area": "Mohammadpur",
+   "lat": 23.7662,
+   "lng": 90.3589
+  },
+  {
+   "id": "tejgaon",
+   "name": "Tejgaon",
+   "area": "Tejgaon",
+   "lat": 23.7639,
+   "lng": 90.3925
+  },
+  {
+   "id": "farmgate",
+   "name": "Farmgate",
+   "area": "Farmgate",
+   "lat": 23.7577,
+   "lng": 90.3897
+  },
+  {
+   "id": "karwanbazar",
+   "name": "Karwan Bazar",
+   "area": "Karwan Bazar",
+   "lat": 23.7516,
+   "lng": 90.393
+  },
+  {
+   "id": "bcity",
+   "name": "Bashundhara City Mall",
+   "area": "Panthapath",
+   "lat": 23.7508,
+   "lng": 90.3905
+  },
+  {
+   "id": "dhanmondi",
+   "name": "Dhanmondi 27",
+   "area": "Dhanmondi",
+   "lat": 23.7561,
+   "lng": 90.3741
+  },
+  {
+   "id": "dhanmondilake",
+   "name": "Dhanmondi Lake",
+   "area": "Dhanmondi",
+   "lat": 23.7461,
+   "lng": 90.3742
+  },
+  {
+   "id": "elephant",
+   "name": "Elephant Road",
+   "area": "Elephant Road",
+   "lat": 23.7397,
+   "lng": 90.3871
+  },
+  {
+   "id": "shahbag",
+   "name": "Shahbag",
+   "area": "Shahbag",
+   "lat": 23.7383,
+   "lng": 90.3958
+  },
+  {
+   "id": "du",
+   "name": "University of Dhaka",
+   "area": "Shahbag",
+   "lat": 23.734,
+   "lng": 90.3928
+  },
+  {
+   "id": "newmarket",
+   "name": "New Market",
+   "area": "New Market",
+   "lat": 23.733,
+   "lng": 90.3847
+  },
+  {
+   "id": "malibagh",
+   "name": "Malibagh",
+   "area": "Malibagh",
+   "lat": 23.7489,
+   "lng": 90.4125
+  },
+  {
+   "id": "khilgaon",
+   "name": "Khilgaon",
+   "area": "Khilgaon",
+   "lat": 23.7516,
+   "lng": 90.4262
+  },
+  {
+   "id": "motijheel",
+   "name": "Motijheel",
+   "area": "Motijheel",
+   "lat": 23.733,
+   "lng": 90.4172
+  },
+  {
+   "id": "kamalapur",
+   "name": "Kamalapur Railway Station",
+   "area": "Kamalapur",
+   "lat": 23.7323,
+   "lng": 90.4262
+  },
+  {
+   "id": "gulistan",
+   "name": "Gulistan",
+   "area": "Gulistan",
+   "lat": 23.7236,
+   "lng": 90.4126
+  },
+  {
+   "id": "lalbagh",
+   "name": "Lalbagh Fort",
+   "area": "Lalbagh",
+   "lat": 23.719,
+   "lng": 90.3882
+  },
+  {
+   "id": "wari",
+   "name": "Wari",
+   "area": "Wari",
+   "lat": 23.7186,
+   "lng": 90.4214
+  },
+  {
+   "id": "sadarghat",
+   "name": "Sadarghat Launch Terminal",
+   "area": "Old Dhaka",
+   "lat": 23.7058,
+   "lng": 90.4106
+  },
+  {
+   "id": "jatrabari",
+   "name": "Jatrabari",
+   "area": "Jatrabari",
+   "lat": 23.7104,
+   "lng": 90.4347
+  }
+ ],
+ "rideTypes": [
+  {
+   "id": "moto",
+   "name": "Jatrify Moto",
+   "short": "Moto",
+   "seats": 1,
+   "base": 30,
+   "perKm": 12,
+   "min": 50,
+   "speedKmh": 22,
+   "blurb": "Beat the traffic on two wheels"
+  },
+  {
+   "id": "cng",
+   "name": "Jatrify CNG",
+   "short": "CNG",
+   "seats": 3,
+   "base": 40,
+   "perKm": 18,
+   "min": 80,
+   "speedKmh": 16,
+   "blurb": "Affordable auto-rickshaw rides"
+  },
+  {
+   "id": "go",
+   "name": "Jatrify Go",
+   "short": "Go",
+   "seats": 4,
+   "base": 60,
+   "perKm": 28,
+   "min": 150,
+   "speedKmh": 16,
+   "blurb": "Everyday rides in a comfy car"
+  },
+  {
+   "id": "premier",
+   "name": "Jatrify Premier",
+   "short": "Premier",
+   "seats": 4,
+   "base": 100,
+   "perKm": 40,
+   "min": 250,
+   "speedKmh": 16,
+   "blurb": "Top-rated drivers, newer cars"
+  },
+  {
+   "id": "xl",
+   "name": "Jatrify XL",
+   "short": "XL",
+   "seats": 7,
+   "base": 120,
+   "perKm": 45,
+   "min": 300,
+   "speedKmh": 15,
+   "blurb": "Room for groups and luggage"
+  }
+ ]
+}

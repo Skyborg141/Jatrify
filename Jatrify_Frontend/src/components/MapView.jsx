@@ -1,0 +1,185 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+// A light map: dark CARTO/OpenStreetMap tiles with our own SVG markers and route on top.
+// No map library or API key needed. Everything is placed with the same Web Mercator
+// projection the tiles use, so markers and routes line up exactly with the streets.
+const TILE = 256;
+const DHAKA = { lat: 23.7808, lng: 90.4074 };
+
+function project(lat, lng, z) {
+  const scale = TILE * 2 ** z;
+  const s = Math.sin((lat * Math.PI) / 180);
+  return { x: ((lng + 180) / 360) * scale, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * scale };
+}
+
+function useSize(ref) {
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const update = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return size;
+}
+
+// Point at a given share (0..1) of a polyline's length, plus the polyline up to it
+function along(pts, t) {
+  if (pts.length < 2) return { end: pts[0], upto: pts };
+  const seg = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); seg.push(d); total += d; }
+  let left = Math.max(0, Math.min(1, t)) * total;
+  const upto = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    if (left <= seg[i - 1] || i === pts.length - 1) {
+      const f = seg[i - 1] ? Math.min(1, left / seg[i - 1]) : 0;
+      const end = { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f };
+      const angle = (Math.atan2(pts[i].y - pts[i - 1].y, pts[i].x - pts[i - 1].x) * 180) / Math.PI + 90;
+      upto.push(end);
+      return { end, upto, angle };
+    }
+    left -= seg[i - 1];
+    upto.push(pts[i]);
+  }
+  return { end: pts[pts.length - 1], upto };
+}
+
+const line = (pts) => pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+
+function Car({ x, y, angle, big = true }) {
+  if (!big) {
+    return (
+      <g transform={`translate(${x},${y}) rotate(${angle || 0})`} className="map-car">
+        <rect x="-5.5" y="-9" width="11" height="18" rx="3.5" fill="#f5f5f4" stroke="#0a0a0b" strokeWidth="1.5" />
+        <rect x="-3.8" y="-5.5" width="7.6" height="4" rx="1" fill="#0a0a0b" opacity=".75" />
+      </g>
+    );
+  }
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <circle className="pulse" r="18" fill="#f5c542" opacity=".35" />
+      <circle r="15" fill="#f5c542" stroke="#0a0a0b" strokeWidth="3" />
+      <g transform={`rotate(${angle || 0})`}>
+        <rect x="-5" y="-8.5" width="10" height="17" rx="3" fill="#0a0a0b" />
+        <rect x="-3.4" y="-5" width="6.8" height="3.6" rx="1" fill="#f5c542" />
+      </g>
+    </g>
+  );
+}
+
+/**
+ * points:   [{ lat, lng, kind: "pickup" | "dropoff" | "stop" | "car" | "dot", label, heading }]
+ * path:     route as [[lat, lng], …] (from the server). Without it, `route` draws a simple curve.
+ * progress: 0..1 share of the route already travelled (that part turns gold, and the car sits at its end
+ *           unless a "car" point is given)
+ * cars:     nearby drivers [{ lat, lng, heading }]
+ * approach: dashed line from the car to the pickup (driver on the way)
+ */
+export default function MapView({ points = [], path = null, route = false, progress = null, cars = [], approach = false, padding = 70, maxZoom = 16, className = "" }) {
+  const ref = useRef(null);
+  const { w, h } = useSize(ref);
+  const [loaded, setLoaded] = useState({});
+
+  const view = useMemo(() => {
+    if (!w || !h) return null;
+    const pad = Math.min(padding, w * 0.14, h * 0.16); // smaller maps (phones) need less margin
+    const fitPts = [...points];
+    if (path && path.length) for (let i = 0; i < path.length; i += Math.max(1, Math.floor(path.length / 40))) fitPts.push({ lat: path[i][0], lng: path[i][1] });
+    const pts = fitPts.length ? fitPts : [DHAKA];
+    let z = fitPts.length > 1 ? maxZoom : fitPts.length ? 15 : 12;
+    for (; z > 10 && fitPts.length > 1; z--) {
+      const ps = pts.map((p) => project(p.lat, p.lng, z));
+      const spanX = Math.max(...ps.map((p) => p.x)) - Math.min(...ps.map((p) => p.x));
+      const spanY = Math.max(...ps.map((p) => p.y)) - Math.min(...ps.map((p) => p.y));
+      if (spanX <= w - pad * 2 && spanY <= h - pad * 2) break;
+    }
+    const ps = pts.map((p) => project(p.lat, p.lng, z));
+    const cx = (Math.min(...ps.map((p) => p.x)) + Math.max(...ps.map((p) => p.x))) / 2;
+    const cy = (Math.min(...ps.map((p) => p.y)) + Math.max(...ps.map((p) => p.y))) / 2;
+    const left = cx - w / 2;
+    const top = cy - h / 2;
+    const tiles = [];
+    const max = 2 ** z;
+    for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + w) / TILE); tx++) {
+      for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + h) / TILE); ty++) {
+        if (ty < 0 || ty >= max) continue;
+        const sub = "abcd"[(tx + ty) & 3];
+        tiles.push({ key: `${z}/${tx}/${ty}`, src: `https://${sub}.basemaps.cartocdn.com/dark_all/${z}/${((tx % max) + max) % max}/${ty}@2x.png`, x: tx * TILE - left, y: ty * TILE - top });
+      }
+    }
+    const toScreen = (p) => { const q = project(p.lat, p.lng, z); return { x: q.x - left, y: q.y - top }; };
+    return { z, tiles, toScreen };
+  }, [w, h, points, path, padding, maxZoom]);
+
+  useEffect(() => setLoaded({}), [view && view.z]);
+
+  const pickup = points.find((p) => p.kind === "pickup");
+  const dropoff = points.find((p) => p.kind === "dropoff");
+  const carPoint = points.find((p) => p.kind === "car");
+
+  let routeD = null;
+  let travelled = null;
+  if (view && path && path.length > 1) {
+    const sp = path.map(([lat, lng]) => view.toScreen({ lat, lng }));
+    routeD = line(sp);
+    if (progress != null) { const a = along(sp, progress); travelled = { d: line(a.upto), end: a.end, angle: a.angle }; }
+  } else if (view && route && pickup && dropoff) {
+    // Simple curve for previews without a real route
+    const a = view.toScreen(pickup);
+    const b = view.toScreen(dropoff);
+    const c = { x: (a.x + b.x) / 2 - (b.y - a.y) * 0.18, y: (a.y + b.y) / 2 + (b.x - a.x) * 0.18 };
+    const sp = [];
+    for (let i = 0; i <= 40; i++) { const t = i / 40; sp.push({ x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * c.x + t * t * b.x, y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * c.y + t * t * b.y }); }
+    routeD = line(sp);
+    if (progress != null) { const r = along(sp, progress); travelled = { d: line(r.upto), end: r.end, angle: r.angle }; }
+  }
+
+  const car = carPoint && view ? { ...view.toScreen(carPoint), angle: carPoint.heading } : travelled && progress > 0 ? { ...travelled.end, angle: travelled.angle } : null;
+
+  return (
+    <div ref={ref} className={`map ${className}`}>
+      {view && (
+        <div className="tiles">
+          {view.tiles.map((t) => (
+            <img key={t.key} src={t.src} alt="" draggable="false" loading="lazy"
+              onLoad={() => setLoaded((l) => ({ ...l, [t.key]: true }))}
+              style={{ left: t.x, top: t.y, opacity: loaded[t.key] ? 1 : 0, transition: "opacity .4s ease" }} />
+          ))}
+        </div>
+      )}
+      {view && (
+        <svg className="overlay">
+          {cars.map((c, i) => { const s = view.toScreen(c); return <Car key={`n${i}`} x={s.x} y={s.y} angle={c.heading} big={false} />; })}
+          {routeD && <path d={routeD} fill="none" stroke="#000" strokeOpacity=".55" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" />}
+          {routeD && <path className="route-line" d={routeD} fill="none" stroke={progress != null ? "#f5f5f4" : "#f5c542"} strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />}
+          {travelled && progress > 0 && <path d={travelled.d} fill="none" stroke="#f5c542" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />}
+          {approach && car && pickup && (() => { const p = view.toScreen(pickup); return <path d={`M${car.x},${car.y} L${p.x},${p.y}`} stroke="#f5c542" strokeWidth="3" strokeDasharray="2 8" strokeLinecap="round" fill="none" />; })()}
+          {points.map((p, i) => {
+            const s = view.toScreen(p);
+            if (p.kind === "pickup") return (
+              <g key={i}>
+                <circle className="pulse" cx={s.x} cy={s.y} r="14" fill="#f5f5f4" opacity=".4" />
+                <circle cx={s.x} cy={s.y} r="9" fill="#0a0a0b" stroke="#f5f5f4" strokeWidth="5" />
+              </g>
+            );
+            if (p.kind === "dropoff") return <rect key={i} x={s.x - 9} y={s.y - 9} width="18" height="18" fill="#f5c542" stroke="#0a0a0b" strokeWidth="3" />;
+            if (p.kind === "stop") return (
+              <g key={i}>
+                <circle cx={s.x} cy={s.y} r="11" fill="#f5f5f4" stroke="#0a0a0b" strokeWidth="3" />
+                <text x={s.x} y={s.y + 4} textAnchor="middle" fontSize="11" fontWeight="800" fill="#0a0a0b">{p.label || ""}</text>
+              </g>
+            );
+            if (p.kind === "car") return null;
+            return <circle key={i} cx={s.x} cy={s.y} r="5" fill="#f5c542" opacity=".85" />;
+          })}
+          {car && <Car x={car.x} y={car.y} angle={car.angle} />}
+        </svg>
+      )}
+      <div className="attrib">© OpenStreetMap contributors © CARTO</div>
+    </div>
+  );
+}
