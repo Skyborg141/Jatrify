@@ -53,7 +53,7 @@ export default function DashboardLayout() {
         <div className="card stack">
           <span className="badge amber" style={{ alignSelf: "flex-start" }}><span className="dot" />Waiting for activation</span>
           <h2>Admin access isn't active yet</h2>
-          <p className="text-2">For security, admin accounts are switched on in the database. Add the field <span className="mono">security</span> with the value <span className="mono">adminTrueForTaxiManagement</span> to this user in MongoDB Atlas, then refresh this page.</p>
+          <p className="text-2">For security, admin accounts are switched on in the database. In MongoDB Atlas, add the field <span className="mono">security</span> with your admin code to this user, then log out and back in.</p>
         </div>
       </div>
     );
