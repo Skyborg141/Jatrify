@@ -1,9 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-// A light map: dark CARTO/OpenStreetMap tiles with our own SVG markers and route on top.
-// No map library or API key needed. Everything is placed with the same Web Mercator
+// A light map: dark map tiles with our own SVG markers and route on top. No map library needed.
+// Tiles: CARTO "Dark Matter" if VITE_CARTO_KEY is set (free key from carto.com/basemaps/apikey),
+// otherwise standard OpenStreetMap tiles, darkened with a CSS filter. Both work without paying. Everything is placed with the same Web Mercator
 // projection the tiles use, so markers and routes line up exactly with the streets.
 const TILE = 256;
+const CARTO_KEY = import.meta.env.VITE_CARTO_KEY;
+const tileUrl = (z, x, y) => (CARTO_KEY
+  ? `https://basemaps.cartocdn.com/rastertiles/dark_all/${z}/${x}/${y}@2x.png?key=${encodeURIComponent(CARTO_KEY)}`
+  : `https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
 const DHAKA = { lat: 23.7808, lng: 90.4074 };
 
 function project(lat, lng, z) {
@@ -107,8 +112,7 @@ export default function MapView({ points = [], path = null, route = false, progr
     for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + w) / TILE); tx++) {
       for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + h) / TILE); ty++) {
         if (ty < 0 || ty >= max) continue;
-        const sub = "abcd"[(tx + ty) & 3];
-        tiles.push({ key: `${z}/${tx}/${ty}`, src: `https://${sub}.basemaps.cartocdn.com/dark_all/${z}/${((tx % max) + max) % max}/${ty}@2x.png`, x: tx * TILE - left, y: ty * TILE - top });
+        tiles.push({ key: `${z}/${tx}/${ty}`, src: tileUrl(z, ((tx % max) + max) % max, ty), x: tx * TILE - left, y: ty * TILE - top });
       }
     }
     const toScreen = (p) => { const q = project(p.lat, p.lng, z); return { x: q.x - left, y: q.y - top }; };
@@ -143,7 +147,7 @@ export default function MapView({ points = [], path = null, route = false, progr
   return (
     <div ref={ref} className={`map ${className}`}>
       {view && (
-        <div className="tiles">
+        <div className={`tiles ${CARTO_KEY ? "" : "osm"}`}>
           {view.tiles.map((t) => (
             <img key={t.key} src={t.src} alt="" draggable="false" loading="lazy"
               onLoad={() => setLoaded((l) => ({ ...l, [t.key]: true }))}
@@ -179,7 +183,7 @@ export default function MapView({ points = [], path = null, route = false, progr
           {car && <Car x={car.x} y={car.y} angle={car.angle} />}
         </svg>
       )}
-      <div className="attrib">© OpenStreetMap contributors © CARTO</div>
+      <div className="attrib">© OpenStreetMap contributors{CARTO_KEY ? " © CARTO" : ""}</div>
     </div>
   );
 }

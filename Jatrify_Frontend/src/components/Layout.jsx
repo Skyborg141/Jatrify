@@ -121,7 +121,7 @@ export function Footer() {
         </div>
         <div className="footer-bottom">
           <span>© {new Date().getFullYear()} Jatrify. A portfolio project, not a real ride service.</span>
-          <span>Map data © OpenStreetMap contributors © CARTO</span>
+          <span>Map data © OpenStreetMap contributors</span>
         </div>
       </div>
     </footer>
