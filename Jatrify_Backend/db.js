@@ -4,7 +4,7 @@
 //   Data in memory mode is lost when the server stops.
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 
-const DB_NAME = "taxiManagement";
+const DB_NAME = process.env.DB_NAME || "jatrify";
 
 async function connect() {
   const uri = process.env.MONGODB_URI;

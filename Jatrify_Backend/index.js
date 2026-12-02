@@ -16,7 +16,8 @@ app.use(express.json({ limit: "200kb" }));
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-const ADMIN_CODE = "adminTrueForTaxiManagement";
+// Value of the "security" field that switches an admin account on (set ADMIN_CODE on the server)
+const ADMIN_CODE = process.env.ADMIN_CODE || "adminTrueForJatrify";
 const ACTIVE_RIDE = ["requested", "accepted", "ongoing"];
 const ROLES = ["rider", "driver", "owner"];
 const now = () => new Date().toISOString();

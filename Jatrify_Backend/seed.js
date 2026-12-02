@@ -11,7 +11,7 @@ async function seedDemo(db) {
   const vehicles = db.collection("vehicles");
   const rides = db.collection("rides");
 
-  await users.insertOne({ email: "admin@jatrify.test", name: "Jatrify Admin", role: "admin", security: "adminTrueForTaxiManagement", phone: "+8801700000000", location: "Dhaka", createdAt: ago(9000) });
+  await users.insertOne({ email: "admin@jatrify.test", name: "Jatrify Admin", role: "admin", security: process.env.ADMIN_CODE || "adminTrueForJatrify", phone: "+8801700000000", location: "Dhaka", createdAt: ago(9000) });
   await users.insertOne({ email: "owner@jatrify.test", name: "Farhan Fleet", role: "owner", phone: "+8801711111111", location: "Dhaka", createdAt: ago(8000) });
   await users.insertOne({ email: "rider@jatrify.test", name: "Nusrat Jahan", role: "rider", phone: "+8801722222222", location: "Dhaka", createdAt: ago(7000) });
 
