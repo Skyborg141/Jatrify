@@ -16,7 +16,6 @@
   <img alt="Firebase Auth" src="https://img.shields.io/badge/Firebase_Auth-1a1a1a?logo=firebase&logoColor=ffca28">
 </p>
 
-*Formerly “Taxi Bhai”. Jatrify is a portfolio project: no real rides or payments take place.*
 
 ---
 
