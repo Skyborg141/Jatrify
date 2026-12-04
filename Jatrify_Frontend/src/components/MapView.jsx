@@ -2,17 +2,22 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getLang } from "../lib/i18n";
 
 // A light map: dark map tiles with our own SVG markers and route on top. No map library needed.
-// Tiles: CARTO "Dark Matter" if VITE_CARTO_KEY is set (free key from carto.com/basemaps/apikey),
-// otherwise standard OpenStreetMap tiles, darkened with a CSS filter. Both work without paying. Everything is placed with the same Web Mercator
-// projection the tiles use, so markers and routes line up exactly with the streets.
+// Everything is placed with the same Web Mercator projection the tiles use, so markers and
+// routes line up exactly with the streets.
+//
+// Map labels follow the app language:
+//  - Bangla: OpenStreetMap tiles (they show local Bangla names), darkened with a CSS filter.
+//  - English: Esri's "Dark Gray" tiles with language=en, if VITE_ESRI_KEY is set (free ArcGIS
+//    Location Platform key, 2 million tiles a month). Without the key, OpenStreetMap is used.
 const TILE = 256;
-// Map labels follow the app language: CARTO's tiles have English names, OpenStreetMap's
-// show the local Bangla names. Without a CARTO key, OpenStreetMap is used in both languages.
-const CARTO_KEY = import.meta.env.VITE_CARTO_KEY;
-const cartoOn = () => !!CARTO_KEY && getLang() !== "bn";
-const tileUrl = (z, x, y) => (cartoOn()
-  ? `https://basemaps.cartocdn.com/rastertiles/dark_all/${z}/${x}/${y}@2x.png?key=${encodeURIComponent(CARTO_KEY)}`
-  : `https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
+const ESRI_KEY = import.meta.env.VITE_ESRI_KEY;
+const esriOn = () => !!ESRI_KEY && getLang() !== "bn";
+// Esri serves 512 px tiles, so its level is one lower than the 256 px zoom
+const tileSource = () => (esriOn()
+  ? { size: 512, dz: 1, cls: "", attrib: "© Esri, TomTom, Garmin, © OpenStreetMap contributors",
+    url: (z, x, y) => `https://static-map-tiles-api.arcgis.com/arcgis/rest/services/static-basemap-tiles-service/v1/arcgis/dark-gray/static/tile/${z}/${y}/${x}?language=en&token=${encodeURIComponent(ESRI_KEY)}` }
+  : { size: 256, dz: 0, cls: "osm", attrib: "© OpenStreetMap contributors",
+    url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png` });
 const DHAKA = { lat: 23.7808, lng: 90.4074 };
 
 function project(lat, lng, z) {
@@ -71,11 +76,14 @@ function makeView(z, cx, cy, w, h) {
   const left = cx - w / 2;
   const top = cy - h / 2;
   const tiles = [];
-  const max = 2 ** z;
-  for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + w) / TILE); tx++) {
-    for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + h) / TILE); ty++) {
+  const src = tileSource();
+  const S = src.size;
+  const tz = z - src.dz;
+  const max = 2 ** tz;
+  for (let tx = Math.floor(left / S); tx <= Math.floor((left + w) / S); tx++) {
+    for (let ty = Math.floor(top / S); ty <= Math.floor((top + h) / S); ty++) {
       if (ty < 0 || ty >= max) continue;
-      tiles.push({ key: `${z}/${tx}/${ty}`, src: tileUrl(z, ((tx % max) + max) % max, ty), x: tx * TILE - left, y: ty * TILE - top });
+      tiles.push({ key: `${S}/${tz}/${tx}/${ty}`, src: src.url(tz, ((tx % max) + max) % max, ty), x: tx * S - left, y: ty * S - top, size: S });
     }
   }
   const toScreen = (p) => { const q = project(p.lat, p.lng, z); return { x: q.x - left, y: q.y - top }; };
@@ -236,11 +244,11 @@ export default function MapView({ points = [], path = null, route = false, progr
     <div ref={ref} className={`map ${interactive ? "interactive" : ""} ${className}`}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onWheel={onWheel}>
       {view && (
-        <div className={`tiles ${cartoOn() ? "" : "osm"}`}>
+        <div className={`tiles ${tileSource().cls}`}>
           {view.tiles.map((t) => (
             <img key={t.key} src={t.src} alt="" draggable="false" loading="lazy"
               onLoad={() => setLoaded((l) => ({ ...l, [t.key]: true }))}
-              style={{ left: t.x, top: t.y, opacity: loaded[t.key] ? 1 : 0, transition: "opacity .4s ease" }} />
+              style={{ left: t.x, top: t.y, width: t.size, height: t.size, opacity: loaded[t.key] ? 1 : 0, transition: "opacity .4s ease" }} />
           ))}
         </div>
       )}
@@ -282,7 +290,7 @@ export default function MapView({ points = [], path = null, route = false, progr
           )}
         </div>
       )}
-      <div className="attrib">© OpenStreetMap contributors{cartoOn() ? " © CARTO" : ""}</div>
+      <div className="attrib">{tileSource().attrib}</div>
     </div>
   );
 }
