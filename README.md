@@ -83,7 +83,7 @@ Distance is the real road distance (OSRM), or straight-line distance × 1.35 if 
 
 ## Tech stack
 
-- **Frontend:** React 18, Vite 5, React Router 6, Firebase Authentication (email/password and Google), a service worker for install and Web Push, and a small built-in English/Bangla translation layer. Plain CSS design system (dark theme, gold accents, DM Sans). The map is a small custom component that draws OpenStreetMap tiles (darkened with CSS) with SVG markers and a route line, so no map library or API key is needed. With an optional free CARTO key it uses CARTO's "Dark Matter" tiles instead.
+- **Frontend:** React 18, Vite 5, React Router 6, Firebase Authentication (email/password and Google), a service worker for install and Web Push, and a small built-in English/Bangla translation layer. Plain CSS design system (dark theme, gold accents, DM Sans). The map is a small custom component that draws map tiles with SVG markers and a route line, so no map library is needed. Map labels follow the app language: Bangla mode uses OpenStreetMap tiles (darkened with CSS), and English mode uses Esri's Dark Gray tiles with English labels when a free Esri key is set.
 - **Backend:** Node.js 18+, Express 4, MongoDB driver 6 (MongoDB Atlas in production). Firebase login tokens and Web Push signatures use Node's built-in `crypto`, so no extra packages.
 - **Hosting:** Frontend on Vercel, backend on Render, database on MongoDB Atlas.
 
@@ -172,7 +172,7 @@ Sign-in goes through Firebase, so to log in as one of them, create the same emai
 |---|---|---|
 | Database | MongoDB Atlas | Free M0 cluster. Network Access: allow `0.0.0.0/0` so Render can connect. |
 | Backend | Render (Web Service) | Root directory `Jatrify_Backend`, build `npm install`, start `npm start`, Auto-Deploy on commit. Environment: see the table below. |
-| Frontend | Vercel | Root directory `Jatrify_Frontend`, framework Vite. Environment: `VITE_API_URL` = your Render URL (no trailing slash), `VITE_CARTO_KEY` (optional, free key from [carto.com/basemaps/apikey](https://carto.com/basemaps/apikey) for CARTO dark tiles). `vercel.json` sends every route to `index.html`. |
+| Frontend | Vercel | Root directory `Jatrify_Frontend`, framework Vite. Environment: `VITE_API_URL` = your Render URL (no trailing slash), `VITE_ESRI_KEY` (recommended: a free [ArcGIS Location Platform](https://location.arcgis.com) API key with the *Static basemap tiles* privilege, 2 million tiles a month free. It gives the map English labels in English mode. Add it as a **Config** variable, not Secret, because the browser uses it. Bangla mode always uses OpenStreetMap's Bangla names). `vercel.json` sends every route to `index.html`. |
 | Auth | Firebase | Enable Email/Password and Google sign-in. Under Authentication → Settings → Authorized domains, add your Vercel domain. |
 
 **Backend environment variables**
@@ -308,6 +308,6 @@ Every request except public ones (`/quote`, `/drivers/nearby`, `/share/:token`, 
 
 ## Credits
 
-Map tiles and data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (optionally styled by [CARTO](https://carto.com/attributions)). Address search by [Photon](https://photon.komoot.io), routes by [OSRM](https://project-osrm.org), both using OpenStreetMap data.
+Map tiles and data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors; English-mode tiles © Esri, TomTom, Garmin and OpenStreetMap contributors. Address search by [Photon](https://photon.komoot.io), routes by [OSRM](https://project-osrm.org), both using OpenStreetMap data.
 
 Developed by [Shouvik Banerjee Argha](https://github.com/Skyborg141). Licensed under the MIT License (see `LICENSE`).
