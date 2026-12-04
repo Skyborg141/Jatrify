@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Icon from "./Icons";
 import { initials } from "../lib/format";
 import { t } from "../lib/i18n";
@@ -60,13 +61,20 @@ export function Stars({ value, onChange, size }) {
 }
 
 // ---------- Modal ----------
+// Dialogs render at the end of <body> (outside any form on the page). Escape closes only the top one.
+const openModals = [];
 export function Modal({ title, onClose, children, width }) {
+  const id = useRef(Symbol("modal"));
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && onClose();
+    const me = id.current;
+    openModals.push(me);
+    const onKey = (e) => { if (e.key === "Escape" && openModals[openModals.length - 1] === me) close.current(); };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
+    return () => { window.removeEventListener("keydown", onKey); openModals.splice(openModals.indexOf(me), 1); };
+  }, []);
+  return createPortal(
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal" style={width ? { maxWidth: width } : undefined} role="dialog" aria-modal="true" aria-label={title}>
         <div className="row between" style={{ marginBottom: 18 }}>
@@ -75,7 +83,8 @@ export function Modal({ title, onClose, children, width }) {
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

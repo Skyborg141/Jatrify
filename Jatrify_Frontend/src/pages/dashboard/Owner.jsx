@@ -8,7 +8,7 @@ import { dateTime, taka, timeAgo, plural } from "../../lib/format";
 import { rideTypes, typesById } from "../../lib/pricing";
 import useTitle from "../../hooks/useTitle";
 import { PageHead } from "./DashboardLayout";
-import { conditionBadge, DocPhoto, DocUpload } from "./Driver";
+import { conditionBadge, DocPhoto, DocUpload, ExpiryNote } from "./Driver";
 
 // ---------------------------------------------------------------------------
 // Fleet: vehicles
@@ -52,7 +52,7 @@ function AddVehicle({ onClose, onDone }) {
         </div>
         <div className="row wrap" style={{ gap: 10 }}>
           <DocUpload kind="registration" label={regDoc ? "Replace registration photo" : "Add registration paper photo"} className="btn btn-outline btn-sm" onDone={setRegDoc} />
-          {regDoc ? <span className="small" style={{ color: "var(--green)" }}><Icon name="checkCircle" size={15} style={{ verticalAlign: "-3px" }} /> Photo added</span> : <span className="tiny muted">Optional, but it speeds up approval.</span>}
+          {regDoc ? <span className="small" style={{ color: "var(--green)" }}><Icon name="checkCircle" size={15} style={{ verticalAlign: "-3px" }} /> Photo added · valid until {regDoc.expiresAt}</span> : <span className="tiny muted">Optional, but it speeds up approval.</span>}
         </div>
         <div className="panel small text-2"><Icon name="info" size={16} style={{ color: "var(--gold)", verticalAlign: "-3px", marginRight: 6 }} />The Jatrify team reviews every vehicle. Once approved, drivers can apply to drive it.</div>
         <FormError error={error} />
@@ -117,6 +117,14 @@ export function Fleet() {
                 <Status status={v.status} />
               </div>
               <span className="plate" style={{ alignSelf: "flex-start" }}>{v.plate}</span>
+              <div className="row between wrap" style={{ gap: 8 }}>
+                <span className="tiny muted row" style={{ gap: 6 }}>Registration: {v.registrationExpiry ? <ExpiryNote date={v.registrationExpiry} /> : <span style={{ color: "var(--amber)" }}>no papers uploaded</span>}</span>
+                <DocUpload kind="registration" label={v.registrationExpiry ? "Renew papers" : "Upload papers"} className="link-btn"
+                  onDone={async (doc) => {
+                    try { await api(`/vehicles/${v._id}/registration`, { method: "PATCH", body: { ownerEmail: user.email, registrationDocId: doc._id } }); toast.success("Registration updated"); load(); }
+                    catch (err) { toast.error("Couldn't update", err.message); }
+                  }} />
+              </div>
               {v.status === "rejected" && v.reviewNote && <p className="small" style={{ color: "var(--red)" }}>{v.reviewNote}</p>}
               {v.driverEmail ? (
                 <div className="panel row" style={{ padding: "10px 12px" }}>

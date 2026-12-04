@@ -29,6 +29,10 @@ function BookingCard() {
           <PlaceInput kind="to" value={to} onChange={setTo} placeholder={t("Where to?")} exclude={from} saved={saved} />
         </div>
         <p className="tiny muted" style={{ marginTop: -4 }}>{t("Search any address in Dhaka, add stops, or schedule for later on the next screen.")}</p>
+        <div className="row wrap" style={{ gap: 14 }}>
+          <Link to="/ride?mode=rental" className="link-btn"><Icon name="hourglass" size={16} />{t("Hire by the hour")}</Link>
+          <Link to="/ride?mode=parcel" className="link-btn"><Icon name="box" size={16} />{t("Send a parcel")}</Link>
+        </div>
         <button className="btn btn-gold btn-lg btn-block" disabled={!from || !to}>{t("See prices")} <Icon name="arrowRight" /></button>
       </div>
     </form>

@@ -25,7 +25,37 @@ const FAQ = [
   ["I feel unsafe on a trip", "Tap Safety during the trip to call 999 or alert our team with your location. You can also share your trip live with family."],
 ];
 
-function Thread({ ticket, onChange, staff }) {
+// Admin: give the user Jatrify credit, noted in the conversation
+function RefundBox({ ticket, onDone }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [amount, setAmount] = useState(String(ticket.ride && ticket.ride.fare ? Math.min(ticket.ride.fare, 5000) : ""));
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!open) return <button type="button" className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setOpen(true)}><Icon name="wallet" size={16} />Refund as Jatrify credit</button>;
+  return (
+    <form className="panel stack sm" onSubmit={async (e) => {
+      e.preventDefault(); setBusy(true); setError("");
+      try {
+        await api("/admin/refund", { method: "POST", body: { admin: user.email, payee: ticket.email, amount: Number(amount), note, ticketId: ticket._id, rideId: ticket.rideId || undefined } });
+        toast.success(`৳${amount} credit added`, `${ticket.name} has been told.`); setOpen(false); onDone();
+      } catch (err) { setError(err.message); }
+      setBusy(false);
+    }}>
+      <b className="small">Refund {ticket.name} as Jatrify credit</b>
+      <div className="row">
+        <input className="input" style={{ maxWidth: 130 }} type="number" min="1" max="5000" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="৳" aria-label="Amount" required />
+        <input className="input grow" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason (shown to the user)" maxLength={200} aria-label="Reason" />
+      </div>
+      <FormError error={error} />
+      <div className="row"><button className="btn btn-gold btn-sm" disabled={busy || !(Number(amount) > 0)}>{busy ? <Spinner /> : "Add credit"}</button><button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(false)}>Cancel</button></div>
+    </form>
+  );
+}
+
+function Thread({ ticket, onChange, staff, onRefresh }) {
   const { user } = useAuth();
   const toast = useToast();
   const [text, setText] = useState("");
@@ -69,6 +99,7 @@ function Thread({ ticket, onChange, staff }) {
           );
         })}
       </div>
+      {staff && ticket.status !== "closed" && <RefundBox ticket={ticket} onDone={onRefresh} />}
       {ticket.status !== "closed" ? (
         <form className="stack sm" onSubmit={send}>
           <textarea className="textarea" value={text} onChange={(e) => setText(e.target.value)} placeholder={staff ? t("Reply to {name}…", { name: ticket.name.split(" ")[0] }) : t("Add more details…")} maxLength={2000} aria-label={t("Reply")} />
@@ -200,22 +231,25 @@ export function Support() {
   useTitle("Support");
   const { user } = useAuth();
   const [status, setStatus] = useState("open");
-  const [tickets, setTickets] = useState(null);
   const [openId, setOpenId] = useState(null);
-  const load = useCallback(() => api(`/tickets?admin=${enc(user.email)}${status === "all" ? "" : `&status=${status}`}`).then(setTickets).catch(() => setTickets([])), [user.email, status]);
+  // Load every request and filter here, so the one being answered stays open after its status changes
+  const [all, setAll] = useState(null);
+  const load = useCallback(() => api(`/tickets?admin=${enc(user.email)}`).then(setAll).catch(() => setAll([])), [user.email]);
   usePoll(load, 15000, true, [load]);
-  const open = tickets && tickets.find((x) => x._id === openId);
+  const tickets = all && all.filter((x) => status === "all" || x.status === status || x._id === openId);
+  const setTickets = (fn) => setAll((l) => (typeof fn === "function" ? fn(l) : fn));
+  const open = all && all.find((x) => x._id === openId);
   return (
     <>
       <PageHead title="Support requests" sub="Lost items, trip problems and account questions from riders, drivers and owners." />
       <div className="tabs">
         {[["open", "Waiting for us"], ["answered", "Replied"], ["closed", "Closed"], ["all", "All"]].map(([k, l]) => (
-          <button key={k} className={`tab ${status === k ? "active" : ""}`} onClick={() => { setTickets(null); setStatus(k); setOpenId(null); }}>{l}</button>
+          <button key={k} className={`tab ${status === k ? "active" : ""}`} onClick={() => { setStatus(k); setOpenId(null); }}>{l}</button>
         ))}
       </div>
       {!tickets ? <PageLoading /> : tickets.length === 0 ? <Empty icon="lifebuoy" title="Nothing here">New requests appear here and you'll get a notification.</Empty> : (
         <div className="grid aside">
-          <div>{open ? <Thread ticket={open} staff onChange={(tk) => setTickets((l) => l.map((x) => (x._id === tk._id ? tk : x)))} /> : <Empty icon="message" title="Choose a request">Pick one from the list to read and reply.</Empty>}</div>
+          <div>{open ? <Thread ticket={open} staff onRefresh={load} onChange={(tk) => setTickets((l) => l.map((x) => (x._id === tk._id ? tk : x)))} /> : <Empty icon="message" title="Choose a request">Pick one from the list to read and reply.</Empty>}</div>
           <div className="stack">
             {tickets.map((tk) => (
               <button key={tk._id} className={`card tight ticket-row ${openId === tk._id ? "on" : ""}`} onClick={() => setOpenId(tk._id)}>

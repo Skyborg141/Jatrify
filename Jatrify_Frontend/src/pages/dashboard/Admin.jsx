@@ -10,7 +10,8 @@ import { typesById } from "../../lib/pricing";
 import useTitle from "../../hooks/useTitle";
 import usePoll from "../../hooks/usePoll";
 import { PageHead } from "./DashboardLayout";
-import { DocPhoto } from "./Driver";
+import { DocPhoto, ExpiryNote } from "./Driver";
+import MapView from "../../components/MapView";
 
 function RidesTable({ rides }) {
   return (
@@ -191,7 +192,7 @@ export function Approvals() {
                 <div className="info-row"><span>Owner</span><span>{v.ownerName}</span></div>
                 <div className="info-row"><span>Submitted</span><span>{timeAgo(v.createdAt)}</span></div>
                 {v.driverName && <div className="info-row"><span>Driver</span><span>{v.driverName}</span></div>}
-                <div className="info-row"><span>Registration paper</span><span>{v.registrationDocId ? <DocPhoto id={v.registrationDocId} label="View registration" /> : <span className="muted small">Not uploaded</span>}</span></div>
+                <div className="info-row"><span>Registration paper</span><span className="row" style={{ gap: 8 }}>{v.registrationDocId ? <><DocPhoto id={v.registrationDocId} label="View registration" />{v.registrationExpiry && <ExpiryNote date={v.registrationExpiry} />}</> : <span className="muted small">Not uploaded</span>}</span></div>
               </div>
               {v.status === "pending" && (
                 <div className="row">
@@ -518,6 +519,53 @@ export function Payouts() {
         </div>
       )}
       {paying && <PayModal row={paying} onClose={() => setPaying(null)} onDone={() => { toast.success("Payout recorded", `${paying.name} has been notified.`); load(); }} />}
+    </>
+  );
+}
+
+// Live city map: every online driver and every trip in progress
+export function LiveMap() {
+  useTitle("Live map");
+  const { user } = useAuth();
+  const [data, setData] = useState(null);
+  const [filter, setFilter] = useState("all");
+  usePoll(async () => { try { setData(await api(`/admin/live?admin=${enc(user.email)}`)); } catch { /* keep last */ } }, 8000, true, [user.email]);
+  // Trip pickups are drawn as dots; drivers are drawn as cars and also used to fit the map (kind "car" isn't drawn twice)
+  const pts = useMemo(() => (data ? [
+    ...data.rides.filter((r) => filter === "all" || r.status === filter).map((r) => ({ ...r.pickup, kind: "dot" })),
+    ...data.drivers.map((d) => ({ lat: d.lat, lng: d.lng, kind: "car" })),
+  ] : []), [data, filter]);
+  if (!data) return <PageLoading />;
+  const free = data.drivers.filter((d) => !d.busy).length;
+  const alerts = data.rides.filter((r) => r.check);
+  return (
+    <>
+      <PageHead title="Live map" sub="Online drivers and trips in progress across Dhaka. Updates every few seconds." />
+      <div className="grid four" style={{ marginBottom: 16 }}>
+        <Stat label="Drivers online" value={data.drivers.length} icon="car" accent hint={`${free} free · ${data.drivers.length - free} on a trip`} />
+        <Stat label="Waiting for a driver" value={data.rides.filter((r) => r.status === "requested").length} icon="clock" />
+        <Stat label="Trips in progress" value={data.rides.filter((r) => r.status !== "requested").length} icon="route" />
+        <Stat label="RideCheck alerts" value={alerts.length} icon="siren" />
+      </div>
+      <div className="grid aside">
+        <div className="card" style={{ padding: 0, overflow: "hidden", height: 520 }}>
+          <MapView points={pts.length ? pts : [{ lat: 23.7808, lng: 90.4074, kind: "dot" }]} cars={data.drivers} maxZoom={14} padding={50} interactive />
+        </div>
+        <div className="stack">
+          <div className="tabs" style={{ marginBottom: 0 }}>
+            {[["all", "All"], ["requested", "Waiting"], ["accepted", "On the way"], ["ongoing", "On trip"]].map(([k, l]) => <button key={k} className={`tab ${filter === k ? "active" : ""}`} onClick={() => setFilter(k)}>{l}</button>)}
+          </div>
+          {data.rides.filter((r) => filter === "all" || r.status === filter).slice(0, 30).map((r) => (
+            <div key={r._id} className="card tight stack sm" style={r.check ? { borderColor: "var(--red)" } : undefined}>
+              <div className="row between"><Status status={r.status} /><b className="small">{taka(r.fare)}</b></div>
+              <RouteMini pickup={r.pickup.name} dropoff={r.mode === "rental" ? "Hourly rental" : r.dropoff.name} />
+              <div className="tiny muted">{r.riderName}{r.driverName ? ` · ${r.driverName}` : ""} · {r.typeName}{r.mode && r.mode !== "ride" ? ` · ${r.mode}` : ""}</div>
+              {r.check && <div className="tiny" style={{ color: "var(--red)" }}>RideCheck: {r.check === "stopped" ? "car stopped for a long time" : "car off the planned route"}</div>}
+            </div>
+          ))}
+          {data.rides.length === 0 && <p className="small muted">No trips right now.</p>}
+        </div>
+      </div>
     </>
   );
 }

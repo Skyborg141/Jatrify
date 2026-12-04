@@ -12,7 +12,7 @@ const MENUS = {
   rider: [["trips", "list", "My trips"], ["/ride", "car", "Book a ride"], ["help", "lifebuoy", "Help", "help"]],
   driver: [["drive", "steering", "Drive"], ["vehicle", "car", "My vehicle"], ["earnings", "wallet", "Earnings"], ["trips", "list", "Trips I took"], ["help", "lifebuoy", "Help", "help"]],
   owner: [["fleet", "fleet", "Fleet"], ["drivers", "users", "Drivers", "apps"], ["reports", "clipboard", "Vehicle reports"], ["fleet-trips", "chart", "Trips & earnings"], ["help", "lifebuoy", "Help", "help"]],
-  admin: [["admin", "grid", "Overview"], ["approvals", "shield", "Approvals", "vehicles"], ["safety", "siren", "Safety alerts", "incidents"], ["support", "lifebuoy", "Support", "tickets"], ["users", "users", "Users"], ["rides", "route", "All rides"], ["payouts", "wallet", "Payouts"], ["promos", "tag", "Promo codes"]],
+  admin: [["admin", "grid", "Overview"], ["live", "map", "Live map"], ["approvals", "shield", "Approvals", "vehicles"], ["safety", "siren", "Safety alerts", "incidents"], ["support", "lifebuoy", "Support", "tickets"], ["users", "users", "Users"], ["rides", "route", "All rides"], ["payouts", "wallet", "Payouts"], ["promos", "tag", "Promo codes"]],
 };
 export const HOME = { rider: "trips", driver: "drive", owner: "fleet", admin: "admin" };
 

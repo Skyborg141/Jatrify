@@ -560,3 +560,46 @@ html[lang="bn"] body { font-family: "DM Sans", "Hind Siliguri", system-ui, sans-
 .auth { position: relative; }
 .auth-lang { position: absolute; top: 14px; right: 16px; z-index: 5; }
 .acct-banner .grow { flex: 1 1 260px; min-width: 0; }
+
+/* ---- Booking modes, preferences ---- */
+.mode-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.mode-tabs button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.mode-tabs button.on { border-color: var(--gold); color: var(--text); background: rgba(245,197,66,.08); }
+.mode-tabs button.on svg { color: var(--gold); }
+details.prefs { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; background: var(--surface); }
+details.prefs summary { cursor: pointer; display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; list-style: none; }
+details.prefs summary::-webkit-details-marker { display: none; }
+.chip.static { cursor: default; display: inline-flex; align-items: center; gap: 6px; }
+.badge.blue { background: rgba(96,165,250,.12); color: #93c5fd; border-color: rgba(96,165,250,.3); }
+/* ---- PIN, RideCheck ---- */
+.pin-card { display: flex; align-items: center; gap: 14px; border-color: rgba(245,197,66,.4); flex-wrap: wrap; }
+.pin-digits { display: flex; gap: 6px; }
+.pin-digits span { width: 38px; height: 46px; display: grid; place-items: center; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); font-size: 24px; font-weight: 800; color: var(--gold); font-variant-numeric: tabular-nums; }
+.pin-input { text-align: center; font-size: 30px; letter-spacing: .5em; height: 64px; }
+.ridecheck { border-color: rgba(248,113,113,.55); background: rgba(248,113,113,.06); display: flex; flex-direction: column; gap: 10px; }
+.ridecheck > b svg { color: var(--red); }
+/* ---- Calls ---- */
+.call-panel { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 10px 0 4px; }
+.call-panel.ringing .call-avatar, .call-panel.calling .call-avatar { animation: ring 1.4s ease-in-out infinite; border-radius: 50%; }
+@keyframes ring { 0%,100% { box-shadow: 0 0 0 0 rgba(245,197,66,.45); } 50% { box-shadow: 0 0 0 14px rgba(245,197,66,0); } }
+.call-btn { width: 58px; height: 58px; border-radius: 50%; border: 0; display: grid; place-items: center; color: #fff; cursor: pointer; }
+.call-btn.accept { background: #16a34a; }
+.call-btn.decline { background: #dc2626; }
+.call-btn.decline svg { transform: rotate(135deg); }
+.call-btn.mute { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
+.call-btn.mute.on { background: var(--gold); color: #111; }
+/* ---- Driver tools ---- */
+.next-trip { border-color: rgba(245,197,66,.4); }
+.hours-meter { color: var(--muted); }
+.hours-meter.warn { color: var(--amber); }
+.heat-key { width: 12px; height: 12px; border-radius: 50%; background: #f5c542; opacity: .7; display: inline-block; }
+.heat-key.open { background: #f97316; }
+.week-bars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; height: 150px; margin-top: 12px; }
+.week-bars .wb { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.week-bars .wb .tiny:first-child { white-space: nowrap; font-size: 10px; }
+.week-bars .bar { flex: 1; width: 100%; max-width: 34px; display: flex; align-items: flex-end; background: var(--surface-2); border-radius: 8px; overflow: hidden; }
+.week-bars .bar div { width: 100%; background: var(--gold); border-radius: 8px 8px 0 0; }
+.file-pick { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 1px dashed var(--line); cursor: pointer; color: var(--text); }
+.file-pick input { display: none; }
+.file-pick svg { color: var(--gold); }
+.pin-card > .grow { flex: 1 1 100%; }

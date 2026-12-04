@@ -26,10 +26,10 @@ Jatrify connects four kinds of people:
 
 | Role | What they do |
 |---|---|
-| **Rider** | Searches any address in Dhaka or drops a pin on the map, picks from recent and saved places, adds up to 2 stops, books now or schedules up to 7 days ahead, compares five ride types with upfront fares (busy-time prices shown first), applies promo codes and Jatrify credit, watches the driver arrive live on the map, chats with the driver, shares a live trip link, uses the Safety button (999 / alert the team), splits a bKash fare with friends, pays cash or bKash, rates and tips, gets emailed receipts, and asks for help (lost items, payment problems). Invites friends with a referral code. |
-| **Driver** | Uploads a licence photo and applies to drive a fleet owner's vehicle. Goes online and shares phone GPS, sees requests closest first, accepts, navigates with Google Maps, taps "I've arrived" (the rider sees a waiting timer), marks no-shows, chats with the rider, starts and completes trips, rates the rider, and sees earnings after commission, payouts and what's still owed. |
+| **Rider** | Books a ride, an hourly rental (2, 4 or 8 hours) or a parcel delivery; can book for someone else, set ride preferences and ask for a woman driver. Searches any address in Dhaka or drops a pin on the map, picks from recent and saved places, adds up to 2 stops, books now or schedules up to 7 days ahead, compares five ride types with upfront fares (busy-time prices shown first), applies promo codes and Jatrify credit, watches the driver arrive live on the map, chats with the driver, shares a live trip link, uses the Safety button (999 / alert the team), splits a bKash fare with friends, pays cash or bKash, rates and tips, gets emailed receipts, and asks for help (lost items, payment problems). Invites friends with a referral code. |
+| **Driver** | Starts each trip with the rider's 4-digit PIN, can queue the next request near a drop-off, filter trips toward a destination, see busy areas on a map, and calls riders in the app. Uploads a licence photo (with expiry date) and applies to drive a fleet owner's vehicle. Goes online and shares phone GPS, sees requests closest first, accepts, navigates with Google Maps, taps "I've arrived" (the rider sees a waiting timer), marks no-shows, chats with the rider, starts and completes trips, rates the rider, and sees earnings after commission, payouts and what's still owed. |
 | **Fleet owner** | Lists vehicles (with a registration paper photo) for approval, reviews driver applications with the driver's licence photo, removes drivers, and sees trips, earnings per vehicle and condition reports. |
-| **Admin** | Approves or rejects vehicles, handles SOS alerts and support requests, suspends accounts, records driver payouts, manages promo codes, and sees 14-day charts, commission, all users and all rides. |
+| **Admin** | Watches a live map of all drivers and trips, refunds riders as Jatrify credit from support requests, approves or rejects vehicles, handles SOS and RideCheck alerts and support requests, suspends accounts, records driver payouts, manages promo codes, and sees 14-day charts, commission, all users and all rides. |
 
 ### Uber-style features
 
@@ -50,11 +50,22 @@ Jatrify connects four kinds of people:
 - **Help and support:** FAQ plus support requests linked to a trip; admins answer from a Support inbox.
 - **Driver payouts:** drivers keep fares minus a commission (20% by default, never on tips). Admins see what each driver is owed and record payouts.
 - **Emailed receipts:** sent through [Resend](https://resend.com) when `RESEND_API_KEY` is set.
+- **Trip PIN:** every trip gets a 4-digit PIN that only the rider sees. The driver must enter it to start, so riders can't get into the wrong car.
+- **RideCheck:** if the car stops for 8 minutes or goes more than 1 km off the planned road route, the rider is asked "Is everything OK?". "Get help" alerts the admin safety team.
+- **Trusted contacts:** up to 3 people per rider. Contacts with an email are sent the live trip link automatically once a driver accepts; phone-only contacts get a one-tap WhatsApp message.
+- **Woman driver option:** riders who set their gender to female can ask for a woman driver.
+- **Book for someone else, hourly rentals and parcels:** passenger name and phone go to the driver; rentals cost a fixed price per hour (extra time by the minute, 25% more); parcels go by Moto or Go with receiver details.
+- **Ride preferences:** quiet ride, AC on, extra luggage, travelling with a pet.
+- **Favourite and blocked drivers:** after rating, riders can save a driver as a favourite (their requests go to favourites first for 20 seconds) or never be matched with them again.
+- **Driver tools:** destination filter, a busy-areas heat map, accepting the next trip near the current drop-off, a 12-hour daily driving limit, and a weekly earnings chart with cancellation rate.
+- **In-app calls:** rider and driver can call each other through the browser (WebRTC) without sharing phone numbers. On some mobile networks a direct connection isn't possible; the app then suggests chat or a normal call.
+- **Document expiry:** licences and registration papers are uploaded with their expiry date. Owners and drivers are reminded 30 days before, and expired documents stop the driver going online.
+- **Admin live map and refunds.**
 
 ### Ride lifecycle
 
 ```
-requested ──► accepted ──► arrived ──► ongoing ──► completed ──► paid ──► rated
+requested ──► accepted ──► arrived ──► (PIN) ongoing ──► completed ──► paid ──► rated
     │             │            │
     └── cancelled ┘────────────┘   (rider can cancel until the trip starts, with a fee
                                     after 3 minutes; if a driver cancels, the request
@@ -187,6 +198,8 @@ Sign-in goes through Firebase, so to log in as one of them, create the same emai
 | `VAPID_CONTACT` | Optional | Contact for push services, e.g. `mailto:you@example.com`. Push keys are created automatically and saved in the database. |
 | `FIREBASE_PROJECT_ID` | Optional | Default `jatrify`. Change only if you use another Firebase project. |
 | `DB_NAME`, `OSRM_URL` | Optional | Database name (default `jatrify`) and your own routing server. |
+| `APP_URL` | Optional | Your website address, used in links emailed to trusted contacts. Default `https://jatrify.vercel.app`. |
+| `MAX_ONLINE_MINUTES`, `RIDECHECK_STOP_MIN` | Optional | Daily driving limit (default 720) and how long a car may stand still before RideCheck asks (default 8). |
 
 **Updating a live site:** the backend now rejects requests without a login token, so deploy the **frontend first**, wait for Vercel to finish, then deploy the backend.
 
@@ -256,7 +269,8 @@ Every request except public ones (`/quote`, `/drivers/nearby`, `/share/:token`, 
 | PATCH | `/driver/:email/online` | `{online: true\|false}` |
 | GET | `/driver/:email/requests` | Open requests matching the driver's vehicle type. |
 | POST | `/quote` | `{pickup, dropoff, stops, scheduledFor}` (places are `{name, area, lat, lng}`). Returns road distance, route line, and each ride type's fare, surge and free drivers. `GET /quote?from=&to=` accepts built-in place ids. |
-| POST | `/rides` | `{riderEmail, pickup, dropoff, stops, type, paymentMethod, promoCode, expectedFare, scheduledFor}`. 409 with `code: "price_changed"` if the fare went up. |
+| POST | `/rides` | Also accepts `mode` (`ride`, `rental` with `hours`, `parcel` with `parcel: {recipientName, recipientPhone, item, size}`), `passenger: {name, phone}`, `prefs`, `womenOnly`. |
+| POST | `/rides` (basics) | `{riderEmail, pickup, dropoff, stops, type, paymentMethod, promoCode, expectedFare, scheduledFor}`. 409 with `code: "price_changed"` if the fare went up. |
 | GET | `/drivers/nearby?lat=&lng=` | Free online drivers within 6 km (positions rounded to ~100 m). |
 | PATCH | `/driver/:email/location` | `{lat, lng, heading}` from the driver's phone. |
 | GET/POST | `/rides/:id/messages` | In-trip chat (`?email=` / `{email, text}`), open while a driver is assigned. |
@@ -268,7 +282,9 @@ Every request except public ones (`/quote`, `/drivers/nearby`, `/share/:token`, 
 | GET | `/rides/active?rider=` · `?driver=` | |
 | GET | `/rides?rider=` · `driver=` · `owner=` · `admin=` | Trip history. |
 | GET | `/rides/:id` | |
-| PATCH | `/rides/:id/accept` · `/arrived` · `/start` · `/complete` · `/no-show` | `{driverEmail}`. Start adds any waiting fee; no-show needs 5 minutes of waiting. |
+| PATCH | `/rides/:id/accept` · `/arrived` · `/start` · `/complete` · `/no-show` | `{driverEmail}`. Start needs `{pin}` and adds any waiting fee; no-show needs 5 minutes of waiting. A driver finishing a trip may accept one request starting within 3 km of the drop-off (it's `queued` until then). |
+| PATCH | `/rides/:id/check` | `{email, ok}`: the rider answers a RideCheck. `ok: false` raises a safety alert. |
+| POST / GET | `/rides/:id/call` | Call signalling between rider and driver: `{email, kind: offer\|answer\|ice\|end\|decline, data}`; `GET ?email=&after=` returns new messages. |
 | PATCH | `/rides/:id/cancel` | `{email}` (rider or driver). Applies the rider's cancellation fee when due. |
 | PATCH | `/rides/:id/pay` | `{transactionId}` for bKash, by the rider or a split partner. |
 | POST | `/rides/:id/split` | `{riderEmail, inviteEmail}` (bKash rides, up to 3 people). `PATCH /rides/:id/split {email, accept}` answers; `GET /splits?email=` lists invites. |
@@ -287,6 +303,11 @@ Every request except public ones (`/quote`, `/drivers/nearby`, `/share/:token`, 
 | GET | `/push/key` | Public Web Push key. `POST /push/subscribe {email, subscription}`, `POST /push/unsubscribe`. |
 | POST | `/tickets` | `{email, category, rideId, message}`. `GET /tickets?email=` or `?admin=&status=`, `POST /tickets/:id/reply {email, text}`, `PATCH /tickets/:id {email, status: closed}`. |
 | GET | `/admin/charts?admin=&days=14` | Daily trips, fares, sign-ups and cancellations. |
+| GET | `/admin/live?admin=` | Online drivers and active trips for the live map. |
+| POST | `/admin/refund` | `{admin, payee, amount, note, ticketId}` adds Jatrify credit and notes it on the support request. |
+| GET / POST | `/users/:email/drivers` | Favourite and blocked drivers: `{target, list: favourite\|blocked, on}`. |
+| PATCH | `/driver/:email/destination` | `{place}` or `{place: null}`: destination filter. `GET /drivers/heatmap?driver=` returns busy areas. |
+| PATCH | `/vehicles/:id/registration` | `{ownerEmail, registrationDocId}`: renewed papers. `POST /documents` needs `expiresAt` (YYYY-MM-DD). |
 | GET | `/admin/payouts?admin=` | What each driver earned, the commission, and what's owed. `POST /admin/payouts {admin, payee, amount, note}` records a payout; `GET /payouts?driver=`. |
 </details>
 
@@ -303,7 +324,7 @@ Every request except public ones (`/quote`, `/drivers/nearby`, `/share/:token`, 
 - bKash payment is a demo: any 8–12 character transaction ID is accepted, and payouts are recorded by hand. Tips are recorded but paid to the driver directly.
 - Live tracking needs the driver to keep the Drive page open with location allowed. Without GPS, the car's position is estimated from the trip timings.
 - Photon and OSRM are free public services with fair-use limits. For heavy traffic, host your own or switch to a paid provider (set `OSRM_URL` on the backend).
-- No SMS, masked phone calls, shared (pool) rides, live traffic data or native app-store apps; these need paid services. The web app installs on phones and sends push notifications. On iPhone, push works only after adding Jatrify to the home screen (iOS 16.4 or newer).
+- No SMS, phone-number masking through the mobile network, shared (pool) rides, live traffic data or native app-store apps; these need paid services. In-app calls use free STUN servers only, so a few mobile networks can't connect them. The web app installs on phones and sends push notifications. On iPhone, push works only after adding Jatrify to the home screen (iOS 16.4 or newer).
 - Document photos are stored in MongoDB (each under ~450 KB). For many drivers, move them to a file store.
 
 ## Credits

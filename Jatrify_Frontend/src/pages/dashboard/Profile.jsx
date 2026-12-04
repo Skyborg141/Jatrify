@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Icon from "../../components/Icons";
 import { Avatar, FormError, Spinner, useToast } from "../../components/ui";
@@ -75,6 +75,70 @@ function LanguageCard() {
     <div className="card row between">
       <div><b>{t("Language")}</b><div className="tiny muted">{t("Rider and driver screens")}</div></div>
       <LangSwitch />
+    </div>
+  );
+}
+
+// Trusted contacts: trips are shared with them automatically
+function TrustedContacts() {
+  const { profile, updateMyProfile } = useAuth();
+  const toast = useToast();
+  const [list, setList] = useState(profile.trustedContacts || []);
+  const [adding, setAdding] = useState(false);
+  const [c, setC] = useState({ name: "", phone: "", email: "" });
+  const [error, setError] = useState("");
+  const save = async (next, autoShare = profile.autoShare) => {
+    setError("");
+    try { await updateMyProfile({ trustedContacts: next, autoShare }); setList(next); return true; }
+    catch (err) { setError(err.message); return false; }
+  };
+  return (
+    <div className="card stack">
+      <div className="row between"><b className="row" style={{ gap: 8 }}><Icon name="shield" size={18} style={{ color: "var(--gold)" }} />{t("Trusted contacts")}</b>
+        {!adding && list.length < 3 && <button className="link-btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} />{t("Add")}</button>}</div>
+      <p className="small muted">{t("Family or friends who can follow your trips live. Contacts with an email get the link automatically; for phone numbers you get a one-tap WhatsApp button during the trip.")}</p>
+      {list.map((x, i) => (
+        <div key={i} className="row between small">
+          <span><b>{x.name}</b> <span className="muted">{x.phone || x.email}</span></span>
+          <button className="icon-btn sm" aria-label={t("Remove {name}", { name: x.name })} onClick={() => save(list.filter((_, j) => j !== i))}><Icon name="close" size={15} /></button>
+        </div>
+      ))}
+      {adding && (
+        <form className="stack sm" onSubmit={async (e) => { e.preventDefault(); if (await save([...list, c])) { setAdding(false); setC({ name: "", phone: "", email: "" }); toast.success(t("{name} added", { name: c.name })); } }}>
+          <input className="input" value={c.name} onChange={(e) => setC({ ...c, name: e.target.value })} placeholder={t("Name, e.g. Mum")} aria-label={t("Contact name")} maxLength={40} required />
+          <input className="input" value={c.phone} onChange={(e) => setC({ ...c, phone: e.target.value })} placeholder={t("Mobile, e.g. 01712345678")} aria-label={t("Contact mobile")} inputMode="tel" />
+          <input className="input" type="email" value={c.email} onChange={(e) => setC({ ...c, email: e.target.value })} placeholder={t("Email (optional)")} aria-label={t("Contact email")} />
+          <div className="row"><button className="btn btn-gold grow" disabled={!c.name.trim() || (!c.phone.trim() && !c.email.trim())}>{t("Save contact")}</button><button type="button" className="btn btn-ghost" onClick={() => setAdding(false)}>{t("Cancel")}</button></div>
+        </form>
+      )}
+      <FormError error={error} />
+      {list.length > 0 && (
+        <label className="credit-toggle">
+          <input type="checkbox" checked={!!profile.autoShare} onChange={(e) => save(list, e.target.checked)} />
+          <Icon name="share" size={18} /><span className="grow">{t("Share every trip automatically")}</span>
+        </label>
+      )}
+    </div>
+  );
+}
+
+// Drivers the rider saved as favourites or never wants again
+function MyDrivers() {
+  const { user, refreshProfile } = useAuth();
+  const [list, setList] = useState(null);
+  const load = () => api(`/users/${enc(user.email)}/drivers`).then(setList).catch(() => setList([]));
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!list || !list.length) return null;
+  const remove = async (d) => { await api(`/users/${enc(user.email)}/drivers`, { method: "POST", body: { target: d.email, list: d.list, on: false } }); await refreshProfile(); load(); };
+  return (
+    <div className="card stack sm">
+      <b>{t("My drivers")}</b>
+      {list.map((d) => (
+        <div key={d.email + d.list} className="row between small">
+          <span className="row" style={{ gap: 8 }}><Icon name={d.list === "favourite" ? "heart" : "ban"} size={15} style={{ color: d.list === "favourite" ? "var(--gold)" : "var(--red)" }} /><b>{d.name}</b><span className="tiny muted">{d.list === "favourite" ? t("Gets your requests first") : t("Never matched")}</span></span>
+          <button className="icon-btn sm" aria-label={t("Remove {name}", { name: d.name })} onClick={() => remove(d)}><Icon name="close" size={15} /></button>
+        </div>
+      ))}
     </div>
   );
 }
@@ -185,11 +249,11 @@ export default function Profile() {
   const { profile, role, updateMyProfile, logout } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
-  const [form, setForm] = useState({ name: profile.name, phone: profile.phone, location: profile.location, photo: profile.photo });
+  const [form, setForm] = useState({ name: profile.name, phone: profile.phone, location: profile.location, photo: profile.photo, gender: profile.gender || "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-  const changed = ["name", "phone", "location", "photo"].some((k) => (form[k] || "") !== (profile[k] || ""));
+  const changed = ["name", "phone", "location", "photo", "gender"].some((k) => (form[k] || "") !== (profile[k] || ""));
 
   return (
     <>
@@ -216,12 +280,22 @@ export default function Profile() {
             <div className="field"><label className="label" htmlFor="ploc">{t("City")}</label>
               <input id="ploc" className="input" value={form.location} onChange={set("location")} /></div>
           </div>
+          <div className="field"><label className="label" htmlFor="pgender">{t("Gender")} <span className="muted">({t("optional")})</span></label>
+            <select id="pgender" className="select input" value={form.gender} onChange={set("gender")}>
+              <option value="">{t("Prefer not to say")}</option>
+              <option value="female">{t("Female")}</option>
+              <option value="male">{t("Male")}</option>
+              <option value="other">{t("Other")}</option>
+            </select>
+            <span className="hint">{profile.role === "driver" ? t("Riders who ask for a woman driver are matched with drivers who set Female.") : t("If you set Female, you can ask for a woman driver when booking.")}</span></div>
           <FormError error={error} />
           <div><button className="btn btn-gold" disabled={busy || !changed}>{busy ? <Spinner /> : t("Save changes")}</button></div>
         </form>
         <div className="stack lg">
         <WalletCard />
         {role !== "admin" && <ReferralCard />}
+        {role !== "admin" && <TrustedContacts />}
+        {role !== "admin" && <MyDrivers />}
         <SavedPlaces />
         <NotificationsCard />
         <InstallCard />

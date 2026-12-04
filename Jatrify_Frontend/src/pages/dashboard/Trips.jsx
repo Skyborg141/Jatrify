@@ -10,6 +10,7 @@ import usePoll from "../../hooks/usePoll";
 import useTitle from "../../hooks/useTitle";
 import { FareBreakdown, whenLabel } from "../Ride";
 import { PageHead } from "./DashboardLayout";
+import { ModeBadge, destLabel } from "../../components/TripBits";
 
 function RateModal({ ride, onClose, onDone }) {
   const { user } = useAuth();
@@ -21,7 +22,7 @@ function RateModal({ ride, onClose, onDone }) {
   return (
     <Modal title={t("Rate your trip with {name}", { name: ride.driverName?.split(" ")[0] || t("your driver") })} onClose={onClose}>
       <div className="stack">
-        <RouteMini pickup={ride.pickup.name} dropoff={ride.dropoff.name} />
+        <RouteMini pickup={ride.pickup.name} dropoff={destLabel(ride)} />
         <Stars value={rating} onChange={setRating} />
         <textarea className="textarea" placeholder={t("Anything to add? (optional)")} value={comment} onChange={(e) => setComment(e.target.value)} maxLength={300} />
         <div className="chips">{[0, 20, 50, 100].map((x) => <button key={x} type="button" className={`chip ${tip === x ? "active" : ""}`} onClick={() => setTip(x)}>{x ? t("Tip {amount}", { amount: taka(x) }) : t("No tip")}</button>)}</div>
@@ -42,7 +43,7 @@ function ReceiptModal({ ride, onClose }) {
     <Modal title={t("Trip receipt")} onClose={onClose} width={460}>
       <div className="stack">
         <div className="small muted">{dateTime(ride.completedAt || ride.createdAt)} · {ride.paymentMethod === "bkash" ? `bKash ${ride.transactionId || ""}` : t("Cash")}</div>
-        <div className="panel"><RouteMini pickup={ride.pickup.name} dropoff={ride.dropoff.name} stops={(ride.stops || []).map((s) => s.name)} /></div>
+        <div className="panel"><RouteMini pickup={ride.pickup.name} dropoff={destLabel(ride)} stops={(ride.stops || []).map((s) => s.name)} /></div>
         <FareBreakdown ride={ride} />
         {ride.driverName && <div className="small muted">{t("Driver")}: {ride.driverName} · {ride.vehicle?.model} {ride.vehicle?.plate}</div>}
         {ride.receiptSentAt && <div className="tiny muted row" style={{ gap: 6 }}><Icon name="mail" size={14} />{t("A copy was emailed to you.")}</div>}
@@ -174,7 +175,7 @@ export default function Trips() {
                   <div className="row" style={{ gap: 8 }}><Icon name="calendar" size={18} style={{ color: "var(--gold)" }} /><b>{whenLabel(r.scheduledFor)}</b></div>
                   <span className="small bold">{taka(r.fare)}</span>
                 </div>
-                <RouteMini pickup={r.pickup.name} dropoff={r.dropoff.name} stops={(r.stops || []).map((s) => s.name)} />
+                <RouteMini pickup={r.pickup.name} dropoff={destLabel(r)} stops={(r.stops || []).map((s) => s.name)} />
                 <div className="row between">
                   <span className="tiny muted">{r.typeName} · {r.paymentMethod === "bkash" ? "bKash" : t("Cash")} · {t("driver search starts 10 min before")}</span>
                   <button className="btn btn-ghost btn-sm" onClick={() => setCancelling(r)}>{t("Cancel")}</button>
@@ -199,7 +200,7 @@ export default function Trips() {
               {history.map((r) => (
                 <tr key={r._id}>
                   <td className="small muted" style={{ whiteSpace: "nowrap" }}>{dateTime(r.createdAt)}</td>
-                  <td style={{ minWidth: 220 }}><RouteMini pickup={r.pickup.name} dropoff={r.dropoff.name} stops={(r.stops || []).map((s) => s.name)} /><div className="tiny muted" style={{ marginTop: 4 }}>{r.typeName} · {num(r.km)} {t("km")}</div></td>
+                  <td style={{ minWidth: 220 }}><RouteMini pickup={r.pickup.name} dropoff={destLabel(r)} stops={(r.stops || []).map((s) => s.name)} /><div className="tiny muted row" style={{ marginTop: 4, gap: 6 }}>{r.typeName} · {r.mode === "rental" ? t("{n} hours", { n: r.hours }) : `${num(r.km)} ${t("km")}`}<ModeBadge ride={r} /></div></td>
                   <td>{r.driverName ? <div className="row" style={{ gap: 8 }}><Avatar name={r.driverName} photo={r.driverPhoto} size="sm" /><span className="small">{r.driverName}</span></div> : <span className="muted small">—</span>}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
                     <b>{taka(r.fare)}</b>

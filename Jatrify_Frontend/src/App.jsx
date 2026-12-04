@@ -12,7 +12,7 @@ import Trips from "./pages/dashboard/Trips";
 import Profile from "./pages/dashboard/Profile";
 import { Drive, DriverVehicle, Earnings } from "./pages/dashboard/Driver";
 import { Fleet, FleetDrivers, FleetReports, FleetTrips } from "./pages/dashboard/Owner";
-import { AdminOverview, Approvals, Users, AllRides, Promos, SafetyAlerts, Payouts } from "./pages/dashboard/Admin";
+import { AdminOverview, Approvals, Users, AllRides, Promos, SafetyAlerts, Payouts, LiveMap } from "./pages/dashboard/Admin";
 import { Help, Support } from "./pages/dashboard/Help";
 import ShareTrip from "./pages/ShareTrip";
 
@@ -54,6 +54,7 @@ const router = createBrowserRouter([
           { path: "safety", element: only(["admin"], <SafetyAlerts />) },
           { path: "support", element: only(["admin"], <Support />) },
           { path: "payouts", element: only(["admin"], <Payouts />) },
+          { path: "live", element: only(["admin"], <LiveMap />) },
           { path: "help", element: <Help /> },
         ],
       },

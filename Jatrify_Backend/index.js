@@ -9,7 +9,7 @@ const { placesById, typesById, quote, surgeFor, surgeReason, isRushHour, MAX_STO
 const { inDhaka, cleanPlace, straightKm, getRoute } = require("./geo");
 const { verifyIdToken } = require("./auth");
 const { notify, pushPublicKey, initPush } = require("./notify");
-const { sendReceipt } = require("./receipts");
+const { sendReceipt, sendEmail } = require("./receipts");
 // Email the receipt in the background and note when it went out
 function emailReceipt(ride) {
   sendReceipt(ride, ride.riderEmail)
@@ -21,6 +21,31 @@ const app = express();
 const port = process.env.PORT || 5000;
 app.use(cors());
 app.use(express.json({ limit: "1mb" })); // documents are sent as compressed photos
+// The trip PIN and the rider's matching lists are only for the rider. Every response passes through here.
+const RIDER_ONLY = ["pin", "blockedDrivers", "priorityDrivers"];
+function scrubRide(r, viewer) {
+  if (!r || typeof r !== "object" || !r.riderEmail || !("pin" in r || "blockedDrivers" in r || "priorityDrivers" in r)) return r;
+  const out = { ...r };
+  if (viewer !== r.riderEmail) delete out.pin;
+  delete out.blockedDrivers; delete out.priorityDrivers;
+  return out;
+}
+function scrub(body, viewer) {
+  if (Array.isArray(body)) return body.map((x) => scrubRide(x, viewer));
+  if (body && typeof body === "object" && !body.riderEmail) {
+    let changed = null;
+    for (const [k, v] of Object.entries(body)) {
+      if (v && typeof v === "object" && (v.riderEmail || Array.isArray(v))) { changed = changed || { ...body }; changed[k] = scrub(v, viewer); }
+    }
+    return changed || body;
+  }
+  return scrubRide(body, viewer);
+}
+app.use((req, res, next) => {
+  const send = res.json.bind(res);
+  res.json = (body) => send(scrub(body, req.auth ? req.auth.email : null));
+  next();
+});
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -70,6 +95,13 @@ const publicUser = (u) => ({
   referralCode: u.referralCode || null,
   referredBy: u.referredBy ? true : false,
   licenceDocId: u.licenceDocId || null,
+  licenceExpiry: u.licenceExpiry || null,
+  gender: u.gender || "",
+  trustedContacts: Array.isArray(u.trustedContacts) ? u.trustedContacts : [],
+  autoShare: !!u.autoShare,
+  favouriteDrivers: Array.isArray(u.favouriteDrivers) ? u.favouriteDrivers : [],
+  blockedDrivers: Array.isArray(u.blockedDrivers) ? u.blockedDrivers : [],
+  destFilter: u.destFilter || null,
   suspended: !!u.suspended,
   suspendReason: u.suspended ? u.suspendReason || "" : "",
   createdAt: u.createdAt || null,
@@ -91,8 +123,14 @@ async function requireRole(addr, role) {
 async function driverVehicle(driverEmail) {
   return col("vehicles").findOne({ driverEmail: email(driverEmail), status: "approved" });
 }
+// The driver's current trip: the one in progress, else the one they're heading to.
+// A trip accepted while finishing another one is "queued" and returned by driverQueued.
 async function driverBusy(driverEmail) {
-  return col("rides").findOne({ driverEmail: email(driverEmail), status: { $in: ["accepted", "ongoing"] } });
+  const list = await col("rides").find({ driverEmail: email(driverEmail), status: { $in: ["accepted", "ongoing"] } }).limit(5).toArray();
+  return list.find((r) => r.status === "ongoing") || list.find((r) => !r.queued) || null;
+}
+async function driverQueued(driverEmail) {
+  return col("rides").findOne({ driverEmail: email(driverEmail), status: "accepted", queued: true });
 }
 const round1 = (n) => Math.round(n * 10) / 10;
 // A location counts as live if the driver's phone sent it in the last 2 minutes.
@@ -242,6 +280,22 @@ app.patch("/users/:email", route(async (req, res) => {
     if (typeof req.body[k] === "string") set[k] = req.body[k].trim();
   }
   if (set.name === "") fail(400, "Name cannot be empty.");
+  if (req.body.gender !== undefined) set.gender = GENDERS.includes(req.body.gender) ? req.body.gender : "";
+  if (req.body.autoShare !== undefined) set.autoShare = !!req.body.autoShare;
+  if (req.body.trustedContacts !== undefined) {
+    const list = Array.isArray(req.body.trustedContacts) ? req.body.trustedContacts : fail(400, "Send a list of contacts.");
+    if (list.length > 3) fail(400, "You can add up to 3 trusted contacts.");
+    set.trustedContacts = list.map((c) => {
+      const name = String((c && c.name) || "").trim().slice(0, 40);
+      const phone = cleanPhone(c && c.phone);
+      const mail = String((c && c.email) || "").trim().toLowerCase().slice(0, 120);
+      if (!name) fail(400, "Give each trusted contact a name.");
+      if (!phone && !mail) fail(400, `Add a phone number or email for ${name}.`);
+      if (c.phone && !phone) fail(400, `${name}'s phone number doesn't look right. Use a Bangladeshi mobile number.`);
+      if (mail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) fail(400, `${name}'s email doesn't look right.`);
+      return { name, phone, email: mail };
+    });
+  }
   await col("users").updateOne({ _id: u._id }, { $set: set });
   res.json(publicUser({ ...u, ...set }));
 }));
@@ -287,6 +341,7 @@ app.post("/vehicles", route(async (req, res) => {
     const d = await col("documents").findOne({ _id: toId(b.registrationDocId), ownerEmail: owner.email, kind: "registration" });
     if (!d) fail(400, "Upload the registration paper photo again.");
     doc.registrationDocId = String(d._id);
+    doc.registrationExpiry = d.expiresAt || null;
   }
   const r = await col("vehicles").insertOne(doc);
   const admins = (await col("users").find({ role: "admin" }).limit(50).toArray()).filter(isAdmin).map((u) => u.email);
@@ -348,6 +403,7 @@ app.post("/applications", route(async (req, res) => {
   const driver = await requireRole(b.driverEmail, "driver");
   needVerified(req);
   if (!driver.licenceDocId) fail(400, "Upload a photo of your driving licence first, so the owner can check it.", "licence_missing");
+  if (expired(driver.licenceExpiry)) fail(400, "Your driving licence has expired. Upload your renewed licence first.", "licence_expired");
   if (await driverVehicle(driver.email)) fail(409, "You already drive a vehicle.");
   const v = await col("vehicles").findOne({ _id: toId(b.vehicleId), status: "approved" });
   if (!v) fail(404, "Vehicle not found.");
@@ -437,6 +493,8 @@ async function sweep(force = false) {
       alertDrivers(r);
     }
   }
+  await sweepSafety();
+  await sweepDrivers();
   const stale = new Date(t - 20 * 60000).toISOString();
   const expired = await col("rides").find({ status: "requested", $or: [{ requestedAt: { $lt: stale } }, { requestedAt: { $exists: false }, createdAt: { $lt: stale } }] }).limit(200).toArray();
   for (const r of expired) {
@@ -445,6 +503,77 @@ async function sweep(force = false) {
     await refundBooking(r);
     notify(r.riderEmail, { title: "No driver available", body: "Nobody accepted your request in time. You weren't charged. Try again or pick another ride type.", url: "/ride", tag: "ride" });
   }
+}
+
+// RideCheck: ask the rider if everything is OK when the car stops for long or leaves the route.
+async function sweepSafety() {
+  const trips = await col("rides").find({ status: "ongoing" }).limit(500).toArray();
+  for (const r of trips) {
+    if (r.mode === "rental") continue;
+    const d = await col("users").findOne({ email: r.driverEmail });
+    if (!d || !isFresh(d.loc)) continue;
+    const here = { lat: d.loc.lat, lng: d.loc.lng };
+    const set = {};
+    if (!r.lastMove || straightKm(r.lastMove, here) > 0.08) set.lastMove = { ...here, at: now() };
+    const lm = set.lastMove || r.lastMove;
+    const quiet = !r.check || (!r.check.open && minsSince(r.check.at) > 15);
+    if (quiet) {
+      if (minsSince(lm.at) >= RIDECHECK_STOP_MIN && straightKm(here, r.dropoff) > 0.3) set.check = { kind: "stopped", at: now(), open: true };
+      else if (r.route && r.route.source === "road" && kmFromPath(here, r.route.coords) > RIDECHECK_OFFROUTE_KM) set.check = { kind: "offroute", at: now(), open: true };
+    }
+    if (Object.keys(set).length) await col("rides").updateOne({ _id: r._id, status: "ongoing" }, { $set: set });
+    if (set.check) notify(r.riderEmail, { title: "Is everything OK?", body: set.check.kind === "stopped" ? "Your car hasn't moved for a while. Tap to tell us you're fine or get help." : "Your car is away from the planned route. Tap to tell us you're fine or get help.", url: "/ride", tag: "ridecheck" });
+  }
+}
+
+// Daily driving limit and document expiry
+let lastDocSweep = 0;
+async function sweepDrivers() {
+  const online = await col("users").find({ role: "driver", online: true }).limit(2000).toArray();
+  for (const u of online) {
+    if (!u.onlineSince) { await col("users").updateOne({ _id: u._id }, { $set: { onlineSince: now() } }); continue; }
+    if (onlineMinutesToday(u) >= MAX_ONLINE_MIN && !(await driverBusy(u.email))) {
+      await goOffline(u);
+      notify(u.email, { title: "Time for a rest", body: `You've been online ${Math.round(MAX_ONLINE_MIN / 60)} hours today, so we've taken you offline. You can drive again tomorrow.`, url: "/dashboard/drive" });
+    }
+  }
+  if (Date.now() - lastDocSweep < 60 * 60 * 1000) return;
+  lastDocSweep = Date.now();
+  const soon = new Date(Date.now() + 6 * 3600 * 1000 + 30 * 864e5).toISOString().slice(0, 10);
+  const drivers = await col("users").find({ role: "driver", licenceExpiry: { $lte: soon } }).limit(2000).toArray();
+  for (const u of drivers) {
+    if (expired(u.licenceExpiry)) {
+      if (u.online && !(await driverBusy(u.email))) await goOffline(u);
+      if (u.licenceWarned !== "expired") { await col("users").updateOne({ _id: u._id }, { $set: { licenceWarned: "expired" } }); notify(u.email, { title: "Your driving licence has expired", body: "Upload your renewed licence to go online again.", url: "/dashboard/vehicle" }); }
+    } else if (!u.licenceWarned) {
+      await col("users").updateOne({ _id: u._id }, { $set: { licenceWarned: "soon" } });
+      notify(u.email, { title: "Your licence expires soon", body: `It expires on ${u.licenceExpiry}. Upload the renewed licence before then.`, url: "/dashboard/vehicle" });
+    }
+  }
+  const cars = await col("vehicles").find({ registrationExpiry: { $lte: soon } }).limit(2000).toArray();
+  for (const v of cars) {
+    const state = expired(v.registrationExpiry) ? "expired" : "soon";
+    if (v.expiryWarned === state) continue;
+    await col("vehicles").updateOne({ _id: v._id }, { $set: { expiryWarned: state } });
+    const msg = state === "expired" ? { title: "Vehicle registration expired", body: `${v.model} · ${v.plate} can't be driven until the renewed papers are uploaded.` } : { title: "Vehicle registration expires soon", body: `${v.model} · ${v.plate} expires on ${v.registrationExpiry}.` };
+    notify([v.ownerEmail, v.driverEmail].filter(Boolean), { ...msg, url: "/dashboard/fleet" });
+    if (state === "expired" && v.driverEmail) { const d = await col("users").findOne({ email: v.driverEmail }); if (d && d.online && !(await driverBusy(d.email))) await goOffline(d); }
+  }
+}
+
+// Trusted contacts: share the live trip with them automatically once a driver accepts.
+async function shareWithContacts(ride) {
+  const rider = await col("users").findOne({ email: ride.riderEmail });
+  if (!rider || !rider.autoShare || !Array.isArray(rider.trustedContacts)) return;
+  const link = `${process.env.APP_URL || "https://jatrify.vercel.app"}/trip/${ride.shareToken}`;
+  const names = [];
+  for (const c of rider.trustedContacts) {
+    if (!c.email) continue;
+    names.push(c.name);
+    if (await col("users").findOne({ email: c.email })) notify(c.email, { title: `${rider.name} is on a Jatrify trip`, body: `${ride.pickup.name} → ${destName(ride)}. Tap to follow it live.`, url: `/trip/${ride.shareToken}` });
+    sendEmail(c.email, `${rider.name} shared a Jatrify trip with you`, `<p>${rider.name} is travelling from <b>${ride.pickup.name}</b> to <b>${destName(ride)}</b>.</p><p><a href="${link}">Follow the trip live</a></p><p style="color:#888">You get this because ${rider.name} added you as a trusted contact in Jatrify.</p>`);
+  }
+  if (names.length) await col("rides").updateOne({ _id: ride._id }, { $set: { sharedWith: names } });
 }
 
 // Live position of the assigned driver, added to rides the rider is watching.
@@ -469,16 +598,26 @@ app.get("/driver/:email", route(async (req, res) => {
   const toRate = await col("rides").find({ driverEmail: u.email, status: "completed", riderRating: { $exists: false } })
     .sort({ completedAt: -1 }).limit(1).toArray();
   const recent = toRate[0] && Date.now() - new Date(toRate[0].completedAt).getTime() < 6 * 3600 * 1000 ? light(toRate[0]) : null;
-  res.json({ online: !!u.online && !!vehicle, vehicle, activeRide, location: u.loc || null, rateRider: recent });
+  const nextRide = await driverQueued(u.email);
+  res.json({
+    online: !!u.online && !!vehicle, vehicle, activeRide, nextRide, location: u.loc || null, rateRider: recent,
+    onlineMinutes: onlineMinutesToday(u), maxOnlineMinutes: MAX_ONLINE_MIN, destFilter: u.destFilter || null,
+    licenceExpiry: u.licenceExpiry || null,
+  });
 }));
 
 app.patch("/driver/:email/online", route(async (req, res) => {
   const u = await requireRole(req.params.email, "driver");
   const online = !!req.body.online;
   if (online) needVerified(req);
-  if (online && !(await driverVehicle(u.email))) fail(409, "You need an assigned vehicle before going online.");
-  await col("users").updateOne({ _id: u._id }, { $set: { online } });
-  res.json({ online });
+  const vehicle = online ? await driverVehicle(u.email) : null;
+  if (online && !vehicle) fail(409, "You need an assigned vehicle before going online.");
+  if (online && expired(u.licenceExpiry)) fail(409, "Your driving licence has expired. Upload your renewed licence on the My vehicle page.", "licence_expired");
+  if (online && vehicle && expired(vehicle.registrationExpiry)) fail(409, "This vehicle's registration has expired. Ask the owner to upload the renewed papers.", "registration_expired");
+  if (online && onlineMinutesToday(u) >= MAX_ONLINE_MIN) fail(409, `You've been online ${Math.round(MAX_ONLINE_MIN / 60)} hours today. Rest and go online again tomorrow.`, "hours_limit");
+  if (online && !u.online) await col("users").updateOne({ _id: u._id }, { $set: { online: true, onlineSince: now() } });
+  if (!online && u.online) await goOffline(u);
+  res.json({ online, onlineMinutes: onlineMinutesToday({ ...u, online, onlineSince: online ? u.onlineSince || now() : null }) });
 }));
 
 // The driver's phone sends its GPS position every few seconds while online.
@@ -506,7 +645,14 @@ app.get("/driver/:email/requests", route(async (req, res) => {
   const u = await requireRole(req.params.email, "driver");
   const vehicle = await driverVehicle(u.email);
   if (!vehicle || !u.online) return res.json([]);
-  const rides = (await col("rides").find({ status: "requested", type: vehicle.type }).limit(50).toArray()).map(light);
+  // On a trip: only requests starting near the drop-off can be queued, and only one.
+  const current = await driverBusy(u.email);
+  if (current && (current.status !== "ongoing" || current.mode === "rental" || (await driverQueued(u.email)))) return res.json([]);
+  const dest = u.destFilter && Number.isFinite(u.destFilter.lat) ? u.destFilter : null;
+  const rides = (await col("rides").find({ status: "requested", type: vehicle.type }).limit(50).toArray()).map(light)
+    .filter((r) => !blockReason(r, u) && (!dest || towardDest(r, dest)))
+    .filter((r) => !current || (r.mode !== "rental" && straightKm(current.dropoff, r.pickup) <= QUEUE_RADIUS_KM));
+  if (current) rides.forEach((r) => { r.queue = true; });
   const ratings = await riderRatings([...new Set(rides.map((r) => r.riderEmail))]);
   const here = isFresh(u.loc, 10 * 60 * 1000) ? u.loc : null;
   for (const r of rides) {
@@ -583,10 +729,30 @@ async function priceTrip(b, when = null) {
   return { pickup, dropoff, stops, route: { coords: r.coords, source: r.source }, km: r.km, rush, options };
 }
 
-app.get("/quote", route(async (req, res) => res.json(await priceTrip(req.query))));
+// Hourly rental: a car and driver for 2, 4 or 8 hours from the pickup point.
+async function priceRental(b) {
+  const pickup = resolvePlace(b.pickup, b.pickupId || b.from);
+  if (!pickup) fail(400, "Choose a pickup point inside Dhaka.");
+  const hours = Number(b.hours);
+  if (!RENTAL_HOURS.includes(hours)) fail(400, "Choose 2, 4 or 8 hours.");
+  const state = await fleetState();
+  const options = Object.keys(RENTAL_RATES).map((t) => ({
+    type: t, name: typesById[t].name, seats: typesById[t].seats, km: 0, minutes: hours * 60,
+    baseFare: RENTAL_RATES[t] * hours, surge: 1, stopFee: 0, fare: RENTAL_RATES[t] * hours, perHour: RENTAL_RATES[t],
+    surgeReason: null, available: state.byType[t].free,
+  }));
+  return { mode: "rental", hours, pickup, dropoff: { ...pickup }, stops: [], route: { coords: [[pickup.lat, pickup.lng], [pickup.lat, pickup.lng]], source: "none" }, km: 0, rush: false, options };
+}
+async function priceAny(b, when) {
+  if (b.mode === "rental") return priceRental(b);
+  const trip = await priceTrip(b, when);
+  if (b.mode === "parcel") { trip.mode = "parcel"; trip.options = trip.options.filter((o) => PARCEL_TYPES.includes(o.type)); }
+  return trip;
+}
+app.get("/quote", route(async (req, res) => res.json(await priceAny(req.query))));
 app.post("/quote", route(async (req, res) => {
   await sweep();
-  res.json(await priceTrip(req.body || {}, parseSchedule(req.body && req.body.scheduledFor)));
+  res.json(await priceAny(req.body || {}, parseSchedule(req.body && req.body.scheduledFor)));
 }));
 
 // ---------------------------------------------------------------------------
@@ -668,10 +834,76 @@ const WAIT_FEE_MAX = 60; // …up to ৳60
 const LATE_CANCEL_AFTER_MIN = 3; // cancelling later than this after a driver accepts costs…
 const LATE_CANCEL_FEE = 30; // …৳30
 const ARRIVED_CANCEL_FEE = 50; // cancelling after the driver has arrived, or not showing up: ৳50
+// Hourly rentals: price per hour by vehicle type; overtime per minute costs 25% more.
+const RENTAL_HOURS = [2, 4, 8];
+const RENTAL_RATES = { cng: 250, go: 450, premier: 650, xl: 750 };
+const PARCEL_TYPES = ["moto", "go"];
+const QUEUE_RADIUS_KM = 3; // a driver finishing a trip may accept one more request starting this close to the drop-off
+const FAVOURITE_FIRST_SEC = 20; // a rider's online favourite drivers see the request first, for this long
+const MAX_ONLINE_MIN = Number(process.env.MAX_ONLINE_MINUTES || 12 * 60); // daily driving limit
+const RIDECHECK_STOP_MIN = Number(process.env.RIDECHECK_STOP_MIN || 8); // car hasn't moved for this long
+const RIDECHECK_OFFROUTE_KM = 1; // car is this far from the planned route
+const GENDERS = ["female", "male", "other"];
+const PREFS = ["quiet", "ac", "luggage", "pet"];
+
+function cleanPhone(v) {
+  const p = String(v || "").replace(/[\s-]/g, "");
+  if (!p) return "";
+  return /^(\+?880|0)1[3-9]\d{8}$/.test(p) ? p : null;
+}
+const destName = (ride) => (ride.mode === "rental" ? `${ride.hours}-hour rental` : ride.dropoff.name);
+
+// Can this driver take this request? Returns null, or the reason they can't.
+function blockReason(ride, driver) {
+  if ((ride.blockedDrivers || []).includes(driver.email)) return "This rider can't be matched with you.";
+  if (ride.womenOnly && driver.gender !== "female") return "This rider asked for a woman driver.";
+  if (ride.priorityDrivers && ride.priorityUntil && Date.now() < new Date(ride.priorityUntil).getTime() && !ride.priorityDrivers.includes(driver.email))
+    return "This request is offered to the rider's favourite drivers first. Try again in a few seconds.";
+  return null;
+}
+// Destination filter: the trip should take the driver closer to where they're heading.
+function towardDest(ride, dest) {
+  if (ride.mode === "rental") return false;
+  const before = straightKm(ride.pickup, dest);
+  const after = straightKm(ride.dropoff, dest);
+  return after <= 3 || after <= before - 1;
+}
+// Shortest distance (km) from a point to a route given as [[lat, lng], …]
+function kmFromPath(pt, coords) {
+  if (!coords || coords.length < 2) return 0;
+  const k = 111.32;
+  const cos = Math.cos((pt.lat * Math.PI) / 180);
+  const P = (c) => ({ x: c[1] * k * cos, y: c[0] * k });
+  const p = { x: pt.lng * k * cos, y: pt.lat * k };
+  let best = Infinity;
+  for (let i = 1; i < coords.length; i++) {
+    const a = P(coords[i - 1]); const b = P(coords[i]);
+    const dx = b.x - a.x; const dy = b.y - a.y;
+    const L = dx * dx + dy * dy;
+    const t = L ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L)) : 0;
+    best = Math.min(best, Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)));
+  }
+  return best;
+}
+// Driving-hours limit: minutes online today (Dhaka time)
+const dhakaToday = () => new Date(Date.now() + 6 * 3600 * 1000).toISOString().slice(0, 10);
+function onlineMinutesToday(u) {
+  const day = dhakaToday();
+  let m = u.onlineDay && u.onlineDay.date === day ? u.onlineDay.minutes : 0;
+  if (u.online && u.onlineSince) {
+    const midnight = new Date(`${day}T00:00:00+06:00`).getTime();
+    m += Math.max(0, (Date.now() - Math.max(midnight, new Date(u.onlineSince).getTime())) / 60000);
+  }
+  return Math.round(m * 10) / 10;
+}
+async function goOffline(u) {
+  await col("users").updateOne({ _id: u._id }, { $set: { online: false, onlineDay: { date: dhakaToday(), minutes: onlineMinutesToday(u) } }, $unset: { onlineSince: "" } });
+}
+const expired = (date) => !!date && date < dhakaToday();
 const minsSince = (iso) => (Date.now() - new Date(iso).getTime()) / 60000;
 
 function cancelFeeFor(ride) {
-  if (ride.status !== "accepted") return 0;
+  if (ride.status !== "accepted" || ride.queued) return 0;
   if (ride.arrivedAt) return ARRIVED_CANCEL_FEE;
   return minsSince(ride.acceptedAt) > LATE_CANCEL_AFTER_MIN ? LATE_CANCEL_FEE : 0;
 }
@@ -688,8 +920,12 @@ async function refundBooking(ride, extraFee = 0) {
 // Tell free, online drivers with the right vehicle about a new request
 async function alertDrivers(ride) {
   const s = await fleetState();
-  const to = s.vehicles.filter((v) => v.type === ride.type && !s.busy.has(v.driverEmail)).map((v) => v.driverEmail).slice(0, 25);
-  notify(to, { title: "New ride request", body: `${ride.pickup.name} → ${ride.dropoff.name} · ৳${ride.gross + (ride.waitFee || 0)}`, url: "/dashboard/drive", tag: "request" });
+  const to = s.vehicles
+    .filter((v) => v.type === ride.type && !s.busy.has(v.driverEmail) && s.drivers[v.driverEmail] && !blockReason({ ...ride, priorityUntil: null }, s.drivers[v.driverEmail]))
+    .filter((v) => !ride.priorityDrivers || ride.priorityDrivers.includes(v.driverEmail))
+    .map((v) => v.driverEmail).slice(0, 25);
+  const what = ride.mode === "rental" ? `${ride.hours}-hour rental from ${ride.pickup.name}` : ride.mode === "parcel" ? `Parcel: ${ride.pickup.name} → ${ride.dropoff.name}` : `${ride.pickup.name} → ${ride.dropoff.name}`;
+  notify(to, { title: ride.mode === "parcel" ? "New delivery request" : "New ride request", body: `${what} · ৳${ride.gross + (ride.waitFee || 0)}`, url: "/dashboard/drive", tag: "request" });
 }
 
 async function canSeeRide(req, ride) {
@@ -714,8 +950,46 @@ app.post("/rides", route(async (req, res) => {
     if (await col("rides").findOne({ riderEmail: rider.email, status: { $in: ACTIVE_RIDE } })) fail(409, "You already have a ride in progress.");
     if (await col("rides").findOne({ riderEmail: rider.email, status: "completed", paid: false })) fail(409, "Please pay for your last trip before booking a new one.");
   }
-  const trip = await priceTrip(b, when);
+  const mode = ["rental", "parcel"].includes(b.mode) ? b.mode : "ride";
+  if (mode === "rental" && !RENTAL_RATES[b.type]) fail(400, "Rentals are available for CNG, Go, Premier and XL.");
+  if (mode === "parcel" && !PARCEL_TYPES.includes(b.type)) fail(400, "Parcels go by Moto or Go.");
+  const extras = { mode };
+  if (mode === "parcel") {
+    const p = b.parcel || {};
+    const recipientName = String(p.recipientName || "").trim().slice(0, 40);
+    const recipientPhone = cleanPhone(p.recipientPhone);
+    const item = String(p.item || "").trim().slice(0, 80);
+    if (!recipientName) fail(400, "Who should receive the parcel?");
+    if (!recipientPhone) fail(400, "Add the receiver's mobile number (e.g. 01712345678).");
+    if (!item) fail(400, "Say what you're sending, e.g. documents or a small box.");
+    extras.parcel = { recipientName, recipientPhone, item, size: p.size === "medium" ? "medium" : "small" };
+  }
+  if (mode === "ride" && b.passenger && (b.passenger.name || b.passenger.phone)) {
+    const name = String(b.passenger.name || "").trim().slice(0, 40);
+    const phone = cleanPhone(b.passenger.phone);
+    if (!name) fail(400, "Add the name of the person riding.");
+    if (!phone) fail(400, "Add the rider's mobile number so the driver can reach them.");
+    extras.passenger = { name, phone };
+  }
+  const prefs = {};
+  for (const k of PREFS) if (b.prefs && b.prefs[k]) prefs[k] = true;
+  if (Object.keys(prefs).length) extras.prefs = prefs;
+  if (b.womenOnly) {
+    if (rider.gender !== "female") fail(400, "Set your gender to female in Profile to ask for a woman driver.");
+    extras.womenOnly = true;
+  }
+  const trip = await priceAny(b, when);
   const q = trip.options.find((o) => o.type === b.type);
+  if (!q) fail(400, "That ride type isn't available for this trip.");
+  if (mode === "rental") Object.assign(extras, { hours: trip.hours, perHour: q.perHour });
+  // Favourite drivers who are free right now get the first chance to accept.
+  const favs = rider.favouriteDrivers || [];
+  if (favs.length && !when) {
+    const st = await fleetState();
+    const ready = st.vehicles.filter((v) => v.type === q.type && favs.includes(v.driverEmail) && !st.busy.has(v.driverEmail)
+      && st.drivers[v.driverEmail] && !blockReason({ ...extras, blockedDrivers: rider.blockedDrivers }, st.drivers[v.driverEmail])).map((v) => v.driverEmail);
+    if (ready.length) Object.assign(extras, { priorityDrivers: ready, priorityUntil: new Date(Date.now() + FAVOURITE_FIRST_SEC * 1000).toISOString() });
+  }
   // Upfront price: if it went up since the rider saw it, ask them to confirm the new one.
   if (b.expectedFare != null && q.fare > Number(b.expectedFare))
     fail(409, `Prices changed while you were booking. ${q.name} is now ৳${q.fare}.`, "price_changed");
@@ -738,6 +1012,7 @@ app.post("/rides", route(async (req, res) => {
     paymentMethod: method, paid: false, split: [], splitEmails: [],
     status: when ? "scheduled" : "requested", scheduledFor: when ? when.toISOString() : null,
     shareToken: crypto.randomBytes(12).toString("hex"), riderMsgs: 0, driverMsgs: 0,
+    ...extras, pin: String(crypto.randomInt(0, 10000)).padStart(4, "0"), blockedDrivers: rider.blockedDrivers || [],
     createdAt: now(), requestedAt: when ? null : now(),
   };
   const r = await col("rides").insertOne(doc);
@@ -783,12 +1058,23 @@ app.patch("/rides/:id/accept", route(async (req, res) => {
   if (!driver.online) fail(409, "Go online to accept rides.");
   const vehicle = await driverVehicle(driver.email);
   if (!vehicle) fail(409, "You need an assigned vehicle.");
-  if (await driverBusy(driver.email)) fail(409, "Finish your current trip first.");
   const ride = await col("rides").findOne({ _id: toId(req.params.id) });
   if (!ride) fail(404, "Ride not found.");
+  const why = blockReason(ride, driver);
+  if (why) fail(ride.priorityDrivers ? 409 : 403, why);
+  if (expired(driver.licenceExpiry)) fail(409, "Your driving licence has expired.", "licence_expired");
+  // Busy? A driver near the end of a trip may queue one request that starts close to the drop-off.
+  const current = await driverBusy(driver.email);
+  let queuedAfter = null;
+  if (current) {
+    const near = current.status === "ongoing" && current.mode !== "rental" && ride.mode !== "rental" && straightKm(current.dropoff, ride.pickup) <= QUEUE_RADIUS_KM;
+    if (!near || (await driverQueued(driver.email))) fail(409, "Finish your current trip first.");
+    queuedAfter = current;
+  }
   // Pickup ETA from the driver's live position (city traffic ≈ 18 km/h), or a short estimate without GPS.
-  const here = isFresh(driver.loc, 10 * 60 * 1000) ? driver.loc : null;
-  const pickupEta = here ? Math.max(2, Math.min(40, Math.round(((straightKm(here, ride.pickup) * 1.35) / 18) * 60))) : 3 + (parseInt(String(ride._id).slice(-2), 16) % 4);
+  const here = queuedAfter ? { lat: queuedAfter.dropoff.lat, lng: queuedAfter.dropoff.lng } : isFresh(driver.loc, 10 * 60 * 1000) ? driver.loc : null;
+  let pickupEta = here ? Math.max(2, Math.min(40, Math.round(((straightKm(here, ride.pickup) * 1.35) / 18) * 60))) : 3 + (parseInt(String(ride._id).slice(-2), 16) % 4);
+  if (queuedAfter) pickupEta += Math.max(2, Math.round(queuedAfter.minutes - minsSince(queuedAfter.startedAt)));
   const r = await col("rides").updateOne(
     { _id: ride._id, status: "requested", type: vehicle.type },
     { $set: {
@@ -796,17 +1082,20 @@ app.patch("/rides/:id/accept", route(async (req, res) => {
       driverEmail: driver.email, driverName: driver.name, driverPhoto: driver.photo || "",
       driverPhone: driver.phone || driver.phonenumber || "", ownerEmail: vehicle.ownerEmail,
       vehicle: { id: String(vehicle._id), model: vehicle.model, plate: vehicle.plate, color: vehicle.color, type: vehicle.type },
+      ...(queuedAfter ? { queued: true, afterRideId: String(queuedAfter._id) } : {}),
     } }
   );
   if (!r.matchedCount) fail(409, "Another driver already took this ride.");
-  notify(ride.riderEmail, { title: "Driver found", body: `${driver.name} is coming in about ${pickupEta} min · ${vehicle.color || ""} ${vehicle.model} ${vehicle.plate}`.replace(/\s+/g, " "), url: "/ride", tag: "ride" });
+  await col("users").updateOne({ _id: driver._id }, { $inc: { accepts: 1 } });
+  shareWithContacts(ride);
+  notify(ride.riderEmail, { title: "Driver found", body: `${driver.name} ${queuedAfter ? "is finishing a nearby trip and will come next, in" : "is coming in"} about ${pickupEta} min · ${vehicle.color || ""} ${vehicle.model} ${vehicle.plate}`.replace(/\s+/g, " "), url: "/ride", tag: "ride" });
   res.json(await withLive(await col("rides").findOne({ _id: ride._id })));
 }));
 
 // Driver is at the pickup point: the free waiting time starts.
 app.patch("/rides/:id/arrived", route(async (req, res) => {
   const addr = email(req.body.driverEmail);
-  const r = await col("rides").updateOne({ _id: toId(req.params.id), driverEmail: addr, status: "accepted", arrivedAt: { $exists: false } }, { $set: { arrivedAt: now() } });
+  const r = await col("rides").updateOne({ _id: toId(req.params.id), driverEmail: addr, status: "accepted", queued: { $ne: true }, arrivedAt: { $exists: false } }, { $set: { arrivedAt: now() } });
   if (!r.matchedCount) fail(409, "This trip can't be updated right now.");
   const ride = await col("rides").findOne({ _id: toId(req.params.id) });
   notify(ride.riderEmail, { title: "Your driver has arrived", body: `${ride.vehicle.model} · ${ride.vehicle.plate}. Waiting is free for ${FREE_WAIT_MIN} minutes.`, url: "/ride", tag: "ride" });
@@ -815,13 +1104,17 @@ app.patch("/rides/:id/arrived", route(async (req, res) => {
 
 app.patch("/rides/:id/start", route(async (req, res) => {
   const addr = email(req.body.driverEmail);
-  const ride = await col("rides").findOne({ _id: toId(req.params.id), driverEmail: addr, status: "accepted" });
+  const ride = await col("rides").findOne({ _id: toId(req.params.id), driverEmail: addr, status: "accepted", queued: { $ne: true } });
   if (!ride) fail(409, "This trip can't be updated right now.");
+  // Safety PIN: the rider tells the driver the 4-digit code before the trip starts.
+  if (ride.pin && String(req.body.pin || "").trim() !== ride.pin) fail(400, "That PIN doesn't match. Ask the rider for the 4-digit PIN shown in their app.", "wrong_pin");
+  const drv = await col("users").findOne({ email: addr });
+  const startAt = drv && isFresh(drv.loc) ? { lat: drv.loc.lat, lng: drv.loc.lng } : { lat: ride.pickup.lat, lng: ride.pickup.lng };
   const waited = ride.arrivedAt ? Math.floor(minsSince(ride.arrivedAt)) - FREE_WAIT_MIN : 0;
   const waitFee = Math.max(0, Math.min(WAIT_FEE_MAX, waited * WAIT_FEE_PER_MIN));
-  const r = await col("rides").updateOne({ _id: ride._id, status: "accepted" }, { $set: { status: "ongoing", startedAt: now(), waitFee }, $inc: { fare: waitFee } });
+  const r = await col("rides").updateOne({ _id: ride._id, status: "accepted" }, { $set: { status: "ongoing", startedAt: now(), waitFee, lastMove: { ...startAt, at: now() } }, $inc: { fare: waitFee } });
   if (!r.matchedCount) fail(409, "This trip can't be updated right now.");
-  notify(ride.riderEmail, { title: "Trip started", body: `Heading to ${ride.dropoff.name}.${waitFee ? ` Waiting time added: ৳${waitFee}.` : ""}`, url: "/ride", tag: "ride" });
+  notify(ride.riderEmail, { title: ride.mode === "parcel" ? "Parcel picked up" : "Trip started", body: `${ride.mode === "rental" ? `Your ${ride.hours}-hour rental has started.` : `Heading to ${ride.dropoff.name}.`}${waitFee ? ` Waiting time added: ৳${waitFee}.` : ""}`, url: "/ride", tag: "ride" });
   res.json(await withLive(await col("rides").findOne({ _id: ride._id })));
 }));
 
@@ -830,6 +1123,11 @@ app.patch("/rides/:id/complete", route(async (req, res) => {
   const ride = await col("rides").findOne({ _id: toId(req.params.id), driverEmail: addr, status: "ongoing" });
   if (!ride) fail(409, "This trip can't be updated right now.");
   const set = { status: "completed", completedAt: now() };
+  // Rentals: minutes beyond the booked hours cost 25% more than the hourly rate.
+  if (ride.mode === "rental" && ride.hours) {
+    const over = Math.max(0, Math.ceil(minsSince(ride.startedAt) - ride.hours * 60));
+    if (over) { set.overtimeMin = over; set.overtimeFee = Math.round(((over * ride.perHour) / 60) * 1.25); set.fare = ride.fare + set.overtimeFee; ride.fare = set.fare; }
+  }
   // Split fare: everyone who accepted pays an equal share; the rider pays the rest.
   const split = (ride.split || []).map((p) => (p.status === "invited" ? { ...p, status: "expired" } : p));
   const sharers = split.filter((p) => p.status === "accepted");
@@ -845,6 +1143,13 @@ app.patch("/rides/:id/complete", route(async (req, res) => {
   if (!r.matchedCount) fail(409, "This trip can't be updated right now.");
   const done = await col("rides").findOne({ _id: ride._id });
   const due = done.riderShare != null ? done.riderShare : done.fare;
+  // A trip the driver queued during this one becomes their current trip.
+  const next = await col("rides").findOne({ driverEmail: addr, status: "accepted", queued: true });
+  if (next) {
+    const eta = Math.max(2, Math.round(((straightKm(ride.dropoff, next.pickup) * 1.35) / 18) * 60));
+    await col("rides").updateOne({ _id: next._id }, { $set: { acceptedAt: now(), pickupEta: eta, driverStart: { lat: ride.dropoff.lat, lng: ride.dropoff.lng } }, $unset: { queued: "", afterRideId: "" } });
+    notify(next.riderEmail, { title: "Your driver is on the way", body: `${next.driverName} finished the previous trip and is coming in about ${eta} min.`, url: "/ride", tag: "ride" });
+  }
   notify(ride.riderEmail, { title: "You've arrived", body: done.paid ? `Paid ৳${done.fare} in cash. Rate your trip with ${ride.driverName.split(" ")[0]}.` : `Please pay ৳${due} with bKash.`, url: "/ride", tag: "ride" });
   sharers.forEach((p) => notify(p.email, { title: "Pay your share", body: `${ride.riderName} split the ride to ${ride.dropoff.name}. Your share is ৳${split.find((x) => x.email === p.email).share}.`, url: "/dashboard/trips" }));
   if (done.paid) emailReceipt(done);
@@ -875,9 +1180,10 @@ app.patch("/rides/:id/cancel", route(async (req, res) => {
     // A driver backing out puts the request back in the queue for other drivers.
     const r = await col("rides").updateOne(
       { _id: ride._id, status: "accepted", driverEmail: addr },
-      { $set: { status: "requested", requestedAt: now() }, $unset: { driverEmail: "", driverName: "", driverPhoto: "", driverPhone: "", ownerEmail: "", vehicle: "", acceptedAt: "", pickupEta: "", driverStart: "", arrivedAt: "" } }
+      { $set: { status: "requested", requestedAt: now() }, $unset: { driverEmail: "", driverName: "", driverPhoto: "", driverPhone: "", ownerEmail: "", vehicle: "", acceptedAt: "", pickupEta: "", driverStart: "", arrivedAt: "", queued: "", afterRideId: "" } }
     );
     if (!r.matchedCount) fail(409, "This ride can no longer be cancelled.");
+    await col("users").updateOne({ email: addr }, { $inc: { driverCancels: 1 } });
     notify(ride.riderEmail, { title: "Finding you another driver", body: "Your driver couldn't make it. We're looking for someone else nearby.", url: "/ride", tag: "ride" });
     alertDrivers(ride);
   } else fail(403, "This is not your ride.");
@@ -1028,7 +1334,7 @@ app.get("/share/:token", route(async (req, res) => {
   if (!ride) fail(404, "This trip link isn't valid.");
   const first = (n) => String(n || "").split(" ")[0];
   res.json({
-    status: ride.status, pickup: ride.pickup, dropoff: ride.dropoff, stops: ride.stops || [], route: ride.route || null,
+    status: ride.status, pickup: ride.pickup, dropoff: ride.dropoff, stops: ride.stops || [], route: ride.route || null, mode: ride.mode || "ride", hours: ride.hours || null,
     typeName: ride.typeName, km: ride.km, minutes: ride.minutes, pickupEta: ride.pickupEta || null, driverStart: ride.driverStart || null,
     createdAt: ride.createdAt, acceptedAt: ride.acceptedAt || null, startedAt: ride.startedAt || null, completedAt: ride.completedAt || null,
     scheduledFor: ride.scheduledFor || null, riderName: first(ride.riderName), driverName: first(ride.driverName),
@@ -1117,7 +1423,7 @@ const dhakaDate = (iso) => (iso ? new Date(new Date(iso).getTime() + 6 * 3600 * 
 const gross = (r) => (r.gross != null ? r.gross : r.fare || 0);
 // What a trip earns the driver before commission: the fare (before promos/credit) + waiting time.
 // Tips and cancellation fees are added separately; tips are never commissioned.
-const fareEarned = (r) => gross(r) + (r.waitFee || 0);
+const fareEarned = (r) => gross(r) + (r.waitFee || 0) + (r.overtimeFee || 0);
 const COMMISSION_PCT = Math.max(0, Math.min(50, Number(process.env.COMMISSION_PCT || 20)));
 async function driverMoney(addr) {
   const done = await col("rides").find({ driverEmail: addr, status: "completed" }).limit(5000).toArray();
@@ -1145,9 +1451,28 @@ app.get("/stats/driver/:email", route(async (req, res) => {
     trips: m.done.length, earnings: m.fares + m.tips, tips: m.tips, fees: sum(m.fees, (r) => r.cancelFee),
     commissionPct: COMMISSION_PCT, commission: m.commission, net: m.net, paidOut: m.paidOut, balance: m.balance,
     todayTrips: todays.length, todayEarnings: sum(todays, (r) => fareEarned(r) + (r.tip || 0)) + sum(todayFees, (r) => r.cancelFee),
-    ...avg(m.done, "rating"),
+    ...avg(m.done, "rating"), ...(await driverWeek(addr, m)),
   });
 }));
+
+// Last 7 days of earnings, and how reliably the driver finishes the trips they accept
+async function driverWeek(addr, m) {
+  const week = [];
+  for (let i = 6; i >= 0; i--) {
+    const date = new Date(Date.now() + 6 * 3600 * 1000 - i * 864e5).toISOString().slice(0, 10);
+    const d = m.done.filter((r) => dhakaDate(r.completedAt) === date);
+    const f = m.fees.filter((r) => dhakaDate(r.cancelledAt) === date);
+    week.push({ date, trips: d.length, earnings: sum(d, (r) => fareEarned(r) + (r.tip || 0)) + sum(f, (r) => r.cancelFee) });
+  }
+  const u = (await col("users").findOne({ email: addr })) || {};
+  const accepts = u.accepts || 0;
+  const cancels = u.driverCancels || 0;
+  return {
+    week, weekEarnings: sum(week, (d) => d.earnings), weekTrips: sum(week, (d) => d.trips),
+    accepts, driverCancels: cancels, cancelRate: accepts ? Math.round((cancels / accepts) * 100) : null,
+    onlineMinutes: onlineMinutesToday(u), maxOnlineMinutes: MAX_ONLINE_MIN,
+  };
+}
 
 app.get("/stats/rider/:email", route(async (req, res) => {
   const addr = email(req.params.email);
@@ -1331,13 +1656,16 @@ app.post("/documents", route(async (req, res) => {
   const data = String(req.body.data || "");
   if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(data)) fail(400, "Upload a JPG, PNG or WebP photo.");
   if (data.length > 700000) fail(413, "That photo is too large. Try a smaller one.");
-  const doc = { ownerEmail: u.email, kind, data, size: data.length, createdAt: now() };
+  const expiresAt = String(req.body.expiresAt || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) || Number.isNaN(new Date(expiresAt).getTime())) fail(400, "Enter the expiry date printed on the document.");
+  if (expiresAt < dhakaToday()) fail(400, "That document has already expired. Upload a valid one.");
+  const doc = { ownerEmail: u.email, kind, data, size: data.length, expiresAt, createdAt: now() };
   const r = await col("documents").insertOne(doc);
   if (kind === "licence") {
     if (u.licenceDocId) await col("documents").deleteOne({ _id: toId(u.licenceDocId) });
-    await col("users").updateOne({ _id: u._id }, { $set: { licenceDocId: String(r.insertedId) } });
+    await col("users").updateOne({ _id: u._id }, { $set: { licenceDocId: String(r.insertedId), licenceExpiry: expiresAt }, $unset: { licenceWarned: "" } });
   }
-  res.status(201).json({ _id: r.insertedId, kind, createdAt: doc.createdAt });
+  res.status(201).json({ _id: r.insertedId, kind, expiresAt, createdAt: doc.createdAt });
 }));
 
 app.get("/documents/:id", route(async (req, res) => {
@@ -1348,7 +1676,7 @@ app.get("/documents/:id", route(async (req, res) => {
   // Owners may see the licence of a driver who applied to them
   if (!ok && d.kind === "licence") ok = !!(await col("applications").findOne({ driverEmail: d.ownerEmail, ownerEmail: addr }));
   if (!ok) fail(403, "You can't view this document.");
-  res.json({ _id: d._id, kind: d.kind, data: d.data, createdAt: d.createdAt });
+  res.json({ _id: d._id, kind: d.kind, data: d.data, expiresAt: d.expiresAt || null, createdAt: d.createdAt });
 }));
 
 // ---------------------------------------------------------------------------
@@ -1411,6 +1739,178 @@ app.get("/payouts", route(async (req, res) => {
 // Start
 // ---------------------------------------------------------------------------
 // Two starter promo codes so riders can try discounts right away (admins can switch them off).
+// ---------------------------------------------------------------------------
+// Rider: favourite and blocked drivers
+// ---------------------------------------------------------------------------
+app.get("/users/:email/drivers", route(async (req, res) => {
+  const u = await getUser(req.params.email);
+  const emails = [...new Set([...(u.favouriteDrivers || []), ...(u.blockedDrivers || [])])];
+  const people = emails.length ? await col("users").find({ email: { $in: emails } }).limit(100).toArray() : [];
+  const by = Object.fromEntries(people.map((p) => [p.email, p]));
+  const row = (e, list) => ({ email: e, list, name: (by[e] && by[e].name) || e, photo: (by[e] && by[e].photo) || "" });
+  res.json([...(u.favouriteDrivers || []).map((e) => row(e, "favourite")), ...(u.blockedDrivers || []).map((e) => row(e, "blocked"))]);
+}));
+// {target, list: favourite|blocked, on}
+app.post("/users/:email/drivers", route(async (req, res) => {
+  const u = await getUser(req.params.email);
+  const target = email(req.body.target);
+  const list = req.body.list === "blocked" ? "blocked" : "favourite";
+  if (req.body.on) {
+    const d = await col("users").findOne({ email: target });
+    if (!d || normaliseRole(d.role) !== "driver") fail(404, "Driver not found.");
+    if (!(await col("rides").findOne({ riderEmail: u.email, driverEmail: target, status: "completed" }))) fail(403, "You can only save drivers you've ridden with.");
+  }
+  const fav = new Set(u.favouriteDrivers || []);
+  const blk = new Set(u.blockedDrivers || []);
+  (list === "favourite" ? fav : blk)[req.body.on ? "add" : "delete"](target);
+  if (req.body.on) (list === "favourite" ? blk : fav).delete(target); // a driver can't be both
+  if (fav.size > 20 || blk.size > 50) fail(400, "That list is full.");
+  const set = { favouriteDrivers: [...fav], blockedDrivers: [...blk] };
+  await col("users").updateOne({ _id: u._id }, { $set: set });
+  res.json(publicUser({ ...u, ...set }));
+}));
+
+// ---------------------------------------------------------------------------
+// Drivers: destination filter and demand heatmap
+// ---------------------------------------------------------------------------
+app.patch("/driver/:email/destination", route(async (req, res) => {
+  const u = await requireRole(req.params.email, "driver");
+  let destFilter = null;
+  if (req.body.place) {
+    const p = cleanPlace(req.body.place);
+    if (!p) fail(400, "Choose a place inside Dhaka.");
+    destFilter = { ...p, setAt: now() };
+  }
+  await col("users").updateOne({ _id: u._id }, { $set: { destFilter } });
+  res.json({ destFilter });
+}));
+
+// Where riders have asked for rides in the last hour (cells of about 1 km), plus busy-time prices.
+app.get("/drivers/heatmap", route(async (req, res) => {
+  const u = await requireRole(req.query.driver, "driver");
+  const since = new Date(Date.now() - 60 * 60000).toISOString();
+  const recent = await col("rides").find({ createdAt: { $gte: since } }).limit(5000).toArray();
+  const cells = {};
+  for (const r of recent) {
+    if (!r.pickup) continue;
+    const key = `${Math.round(r.pickup.lat / 0.01)}:${Math.round(r.pickup.lng / 0.01)}`;
+    const c = (cells[key] = cells[key] || { lat: Math.round(r.pickup.lat / 0.01) * 0.01, lng: Math.round(r.pickup.lng / 0.01) * 0.01, count: 0, open: 0 });
+    c.count += 1;
+    if (r.status === "requested") c.open += 1;
+  }
+  const st = await fleetState();
+  const rush = isRushHour(new Date());
+  const vehicle = await driverVehicle(u.email);
+  const surge = Object.fromEntries(Object.keys(typesById).map((t) => [t, surgeFor({ rush, ...st.byType[t] })]));
+  res.json({ cells: Object.values(cells).sort((a, b) => b.count - a.count).slice(0, 40), surge, myType: vehicle ? vehicle.type : null, rush });
+}));
+
+// ---------------------------------------------------------------------------
+// RideCheck answer: "I'm OK" or "Get help" (which raises a safety alert)
+// ---------------------------------------------------------------------------
+app.patch("/rides/:id/check", route(async (req, res) => {
+  const addr = email(req.body.email);
+  const ride = await col("rides").findOne({ _id: toId(req.params.id), riderEmail: addr });
+  if (!ride) fail(404, "Ride not found.");
+  if (!ride.check || !ride.check.open) fail(409, "There's nothing to answer right now.");
+  const ok = !!req.body.ok;
+  await col("rides").updateOne({ _id: ride._id }, { $set: { check: { ...ride.check, open: false, answer: ok ? "ok" : "help", answeredAt: now() } } });
+  if (!ok) {
+    const doc = {
+      rideId: String(ride._id), byEmail: addr, byName: ride.riderName, role: "rider",
+      note: `RideCheck: the car ${ride.check.kind === "stopped" ? "stopped for a long time" : "left the planned route"} and the rider asked for help.`,
+      location: null, status: "open", createdAt: now(),
+      ride: { status: ride.status, pickup: ride.pickup.name, dropoff: ride.dropoff.name, riderName: ride.riderName, riderPhone: ride.riderPhone, driverName: ride.driverName || null, driverPhone: ride.driverPhone || null, vehicle: ride.vehicle ? `${ride.vehicle.model} · ${ride.vehicle.plate}` : null },
+    };
+    await col("incidents").insertOne(doc);
+    const admins = (await col("users").find({ role: "admin" }).limit(50).toArray()).filter(isAdmin).map((u) => u.email);
+    notify(admins, { title: "🚨 RideCheck: rider needs help", body: `${ride.riderName} · ${ride.pickup.name} → ${ride.dropoff.name}`, url: "/dashboard/safety", tag: "sos" });
+  }
+  res.json(await withLive(await col("rides").findOne({ _id: ride._id })));
+}));
+
+// ---------------------------------------------------------------------------
+// In-app calls (WebRTC). The server only passes the connection messages between
+// rider and driver; the audio goes directly between the two browsers.
+// ---------------------------------------------------------------------------
+const CALL_KINDS = ["offer", "answer", "ice", "end", "decline"];
+let callSeq = 0;
+app.post("/rides/:id/call", route(async (req, res) => {
+  const addr = email(req.body.email);
+  const ride = await col("rides").findOne({ _id: toId(req.params.id) });
+  if (!ride) fail(404, "Ride not found.");
+  const who = participant(ride, addr);
+  if (!who) fail(403, "This is not your ride.");
+  if (!["accepted", "ongoing"].includes(ride.status)) fail(409, "Calls work only during a trip.");
+  const kind = req.body.kind;
+  if (!CALL_KINDS.includes(kind)) fail(400, "Unknown call message.");
+  const data = req.body.data == null ? null : req.body.data;
+  if (JSON.stringify(data || "").length > 20000) fail(413, "Call message too large.");
+  const to = who === "rider" ? ride.driverEmail : ride.riderEmail;
+  const msg = { rideId: String(ride._id), from: addr, to, kind, data, seq: Date.now() * 1000 + (callSeq++ % 1000), at: now() };
+  await col("calls").insertOne(msg);
+  if (kind === "offer") {
+    const name = who === "rider" ? ride.riderName : ride.driverName;
+    notify(to, { title: `Incoming call from ${name}`, body: "Open Jatrify to answer.", url: who === "rider" ? "/dashboard/drive" : "/ride", tag: "call" });
+  }
+  res.status(201).json({ seq: msg.seq });
+}));
+app.get("/rides/:id/call", route(async (req, res) => {
+  const addr = email(req.query.email);
+  const ride = await col("rides").findOne({ _id: toId(req.params.id) });
+  if (!ride || !participant(ride, addr)) fail(403, "This is not your ride.");
+  const after = Number(req.query.after) || 0;
+  const fresh = new Date(Date.now() - 2 * 60000).toISOString();
+  const list = await col("calls").find({ rideId: String(ride._id), to: addr, seq: { $gt: after }, at: { $gte: fresh } }).limit(200).toArray();
+  res.json(list.sort((a, b) => a.seq - b.seq).map(({ kind, data, seq, from }) => ({ kind, data, seq, from })));
+}));
+
+// ---------------------------------------------------------------------------
+// Admin: live city map, refunds, renewing vehicle papers
+// ---------------------------------------------------------------------------
+app.get("/admin/live", route(async (req, res) => {
+  await requireRole(req.query.admin, "admin");
+  const st = await fleetState();
+  const vehicleBy = Object.fromEntries(st.vehicles.map((v) => [v.driverEmail, v]));
+  const drivers = Object.values(st.drivers).filter((d) => isFresh(d.loc, 10 * 60 * 1000)).map((d) => ({
+    email: d.email, name: d.name, lat: d.loc.lat, lng: d.loc.lng, heading: d.loc.heading,
+    type: vehicleBy[d.email] ? vehicleBy[d.email].type : null, plate: vehicleBy[d.email] ? vehicleBy[d.email].plate : null, busy: st.busy.has(d.email),
+  }));
+  const rides = (await col("rides").find({ status: { $in: ACTIVE_RIDE } }).limit(500).toArray()).map((r) => ({
+    _id: r._id, status: r.status, mode: r.mode || "ride", type: r.type, typeName: r.typeName, pickup: r.pickup, dropoff: r.dropoff,
+    riderName: r.riderName, driverName: r.driverName || null, fare: r.fare, createdAt: r.createdAt, check: r.check && r.check.open ? r.check.kind : null,
+  }));
+  res.json({ drivers, rides, at: now() });
+}));
+
+// {admin, payee, amount, note, ticketId?, rideId?}: adds Jatrify credit
+app.post("/admin/refund", route(async (req, res) => {
+  const admin = await requireRole(req.body.admin, "admin");
+  const payee = await getUser(req.body.payee);
+  const amount = Math.round(Number(req.body.amount));
+  if (!(amount >= 1 && amount <= 5000)) fail(400, "Refunds are between ৳1 and ৳5,000.");
+  const note = String(req.body.note || "").trim().slice(0, 200);
+  await col("users").updateOne({ _id: payee._id }, { $inc: { credit: amount } });
+  await col("refunds").insertOne({ email: payee.email, amount, note, ticketId: req.body.ticketId || null, rideId: req.body.rideId || null, by: admin.email, createdAt: now() });
+  if (req.body.ticketId) {
+    const t = await col("tickets").findOne({ _id: toId(req.body.ticketId) });
+    if (t) await col("tickets").updateOne({ _id: t._id }, { $set: { status: "answered", userUnread: true, updatedAt: now() }, $push: { messages: { from: "support", name: "Jatrify Support", text: `We've added ৳${amount} Jatrify credit to your account${note ? `: ${note}` : "."} It comes off your next trip automatically.`, at: now() } } });
+  }
+  notify(payee.email, { title: `৳${amount} credit added`, body: note || "A refund from Jatrify support. It comes off your next trip automatically.", url: "/dashboard/profile" });
+  res.status(201).json({ email: payee.email, amount, credit: (payee.credit || 0) + amount });
+}));
+
+// Owner uploads renewed registration papers for a vehicle
+app.patch("/vehicles/:id/registration", route(async (req, res) => {
+  const owner = await requireRole(req.body.ownerEmail, "owner");
+  const v = await col("vehicles").findOne({ _id: toId(req.params.id), ownerEmail: owner.email });
+  if (!v) fail(404, "Vehicle not found.");
+  const d = await col("documents").findOne({ _id: toId(req.body.registrationDocId), ownerEmail: owner.email, kind: "registration" });
+  if (!d) fail(400, "Upload the registration paper photo again.");
+  await col("vehicles").updateOne({ _id: v._id }, { $set: { registrationDocId: String(d._id), registrationExpiry: d.expiresAt }, $unset: { expiryWarned: "" } });
+  res.json(await col("vehicles").findOne({ _id: v._id }));
+}));
+
 async function ensureDefaults() {
   if ((await col("promos").countDocuments({})) > 0) return;
   await col("promos").insertOne({ code: "WELCOME50", kind: "percent", value: 50, maxDiscount: 100, minFare: null, maxUses: null, perUserOnce: true, expiresAt: null, active: true, usedCount: 0, createdAt: now() });

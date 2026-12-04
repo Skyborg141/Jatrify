@@ -3,7 +3,7 @@
 const { placesById, tripDistanceKm, quote } = require("./pricing");
 
 // Where each demo driver waits (place ids from data.json)
-const START = ["dhanmondi", "farmgate", "gulshan1", "banani", "mohakhali"];
+const START = ["dhanmondi", "farmgate", "gulshan1", "banani", "mohakhali", "dhanmondi"];
 
 async function seedDemo(db) {
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
@@ -13,7 +13,7 @@ async function seedDemo(db) {
 
   await users.insertOne({ email: "admin@jatrify.test", name: "Jatrify Admin", role: "admin", security: process.env.ADMIN_CODE || "adminTrueForJatrify", phone: "+8801700000000", location: "Dhaka", createdAt: ago(9000) });
   await users.insertOne({ email: "owner@jatrify.test", name: "Farhan Fleet", role: "owner", phone: "+8801711111111", location: "Dhaka", createdAt: ago(8000) });
-  await users.insertOne({ email: "rider@jatrify.test", name: "Nusrat Jahan", role: "rider", phone: "+8801722222222", location: "Dhaka", createdAt: ago(7000) });
+  await users.insertOne({ email: "rider@jatrify.test", name: "Nusrat Jahan", role: "rider", gender: "female", phone: "+8801722222222", location: "Dhaka", createdAt: ago(7000) });
 
   const fleet = [
     ["moto", "Yamaha FZS", "DHAKA METRO-HA 11-2233", "Blue", "Rakib Hasan"],
@@ -28,7 +28,8 @@ async function seedDemo(db) {
     const email = `driver${i}@jatrify.test`;
     const p = placesById[START[i - 1]];
     await users.insertOne({
-      email, name, role: "driver", phone: `+88018000000${i}`, location: "Dhaka", online: true, createdAt: ago(6000 - i),
+      email, name, role: "driver", gender: "male", phone: `+88018000000${i}`, location: "Dhaka", online: true, createdAt: ago(6000 - i),
+      licenceExpiry: "2029-06-30",
       loc: { lat: p.lat + 0.004, lng: p.lng - 0.003, heading: 45 * i, at: new Date().toISOString() },
     });
     await vehicles.insertOne({
@@ -37,6 +38,9 @@ async function seedDemo(db) {
       driverEmail: email, driverName: name, driverPhone: `+88018000000${i}`, driverPhoto: "", createdAt: ago(5000 - i),
     });
   }
+  // A woman driver (for riders who ask for one). Offline until she goes online.
+  await users.insertOne({ email: "driver6@jatrify.test", name: "Sadia Akter", role: "driver", gender: "female", phone: "+880180000006", location: "Dhaka", online: false, licenceExpiry: "2029-06-30", createdAt: ago(5990), loc: { lat: placesById.dhanmondi.lat + 0.002, lng: placesById.dhanmondi.lng + 0.002, heading: 90, at: new Date().toISOString() } });
+  await vehicles.insertOne({ ownerEmail: "owner@jatrify.test", ownerName: "Farhan Fleet", type: "go", model: "Suzuki Swift", plate: "DHAKA METRO-GA 61-3030", color: "Red", year: 2022, seats: 4, status: "approved", driverEmail: "driver6@jatrify.test", driverName: "Sadia Akter", driverPhone: "+880180000006", driverPhoto: "", registrationExpiry: "2028-12-31", createdAt: ago(4990) });
   await vehicles.insertOne({ ownerEmail: "owner@jatrify.test", ownerName: "Farhan Fleet", type: "go", model: "Honda Grace", plate: "DHAKA METRO-GA 44-1010", color: "Grey", year: 2020, seats: 4, status: "approved", createdAt: ago(3000) });
   await vehicles.insertOne({ ownerEmail: "owner@jatrify.test", ownerName: "Farhan Fleet", type: "premier", model: "Toyota Allion", plate: "DHAKA METRO-GA 55-2020", color: "Pearl", year: 2021, seats: 4, status: "pending", createdAt: ago(60) });
 
@@ -67,7 +71,7 @@ async function seedDemo(db) {
 function keepDemoDriversMoving(db) {
   const users = db.collection("users");
   const timer = setInterval(async () => {
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 1; i <= 6; i++) {
       const email = `driver${i}@jatrify.test`;
       const u = await users.findOne({ email });
       if (!u || !u.loc || !u.online) continue;

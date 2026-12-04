@@ -6,11 +6,14 @@ import MapView from "../../components/MapView";
 import { Avatar, Confirm, Empty, FormError, Modal, PageLoading, RouteMini, Spinner, Stars, Stat, Status, useToast } from "../../components/ui";
 import { useAuth } from "../../auth/AuthProvider";
 import { api, enc } from "../../lib/api";
-import { dateTime, minutesSince, taka, timeAgo, plural } from "../../lib/format";
+import { dateTime, locale, minutesSince, taka, timeAgo, plural } from "../../lib/format";
 import { num, t } from "../../lib/i18n";
 import { directionsUrl } from "../../lib/geo";
 import { carState, routePath, tripPoints } from "../../lib/trip";
 import { ChatButton, SafetyButton } from "../../components/TripTools";
+import { CallButton } from "../../components/Call";
+import { ModeBadge, PrefChips, TripExtras, destLabel } from "../../components/TripBits";
+import PlaceInput from "../../components/PlaceInput";
 import useDriverLocation from "../../hooks/useDriverLocation";
 import { compressImage } from "../../lib/image";
 import { typesById } from "../../lib/pricing";
@@ -38,15 +41,58 @@ function DriverWait({ arrivedAt }) {
     </div>
   );
 }
-const earning = (r) => (r.gross ?? r.fare) + (r.waitFee || 0);
+const earning = (r) => (r.gross ?? r.fare) + (r.waitFee || 0) + (r.overtimeFee || 0);
+const hm = (mins) => { const m = Math.floor(mins); return m >= 60 ? t("{h} h {m} min", { h: Math.floor(m / 60), m: m % 60 }) : t("{m} min", { m }); };
+
+// Time used on an hourly rental
+function RentalClock({ ride }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const id = setInterval(() => tick((x) => x + 1), 15000); return () => clearInterval(id); }, []);
+  const used = minutesSince(ride.startedAt);
+  const over = used - ride.hours * 60;
+  return (
+    <div className={`wait-timer ${over > 0 ? "late" : ""}`}>
+      <Icon name="hourglass" size={22} />
+      <div><b>{t("{used} of {n} hours", { used: hm(used), n: ride.hours })}</b>
+        <div className="tiny">{over > 0 ? t("Extra time: {m} min, charged at {rate} a minute.", { m: Math.ceil(over), rate: taka(Math.round((ride.perHour / 60) * 1.25)) }) : t("{m} left", { m: hm(ride.hours * 60 - used) })}</div></div>
+    </div>
+  );
+}
+
+// The rider tells the driver their 4-digit PIN before the trip starts
+function PinModal({ ride, onClose, onStarted }) {
+  const { user } = useAuth();
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const who = ride.passenger ? ride.passenger.name.split(" ")[0] : ride.riderName.split(" ")[0];
+  const go = async (e) => {
+    e.preventDefault(); setBusy(true); setError("");
+    try { onStarted(await api(`/rides/${ride._id}/start`, { method: "PATCH", body: { driverEmail: user.email, pin } })); }
+    catch (err) { setError(err.message); setPin(""); }
+    setBusy(false);
+  };
+  return (
+    <Modal title={t("Enter the trip PIN")} onClose={onClose} width={380}>
+      <form className="stack" onSubmit={go}>
+        <p className="small text-2">{ride.mode === "parcel" ? t("Ask the sender for the 4-digit PIN in their Jatrify app. It confirms you're collecting the right parcel.") : t("Ask {name} for the 4-digit PIN in their Jatrify app. It confirms they're in the right car.", { name: who })}</p>
+        <input className="input pin-input mono" inputMode="numeric" autoComplete="off" maxLength={4} value={pin} autoFocus aria-label={t("Trip PIN")}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="• • • •" />
+        <FormError error={error} />
+        <button className="btn btn-gold btn-lg" disabled={busy || pin.length !== 4}>{busy ? <Spinner /> : ride.mode === "parcel" ? t("Start delivery") : ride.mode === "rental" ? t("Start rental") : t("Start trip")}</button>
+      </form>
+    </Modal>
+  );
+}
 
 function ActiveTrip({ ride, onChange, gps }) {
   const { user } = useAuth();
   const toast = useToast();
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [askPin, setAskPin] = useState(false);
   const [, tick] = useState(0);
-  useEffect(() => { const id = setInterval(() => tick((t) => t + 1), 3000); return () => clearInterval(id); }, []);
+  useEffect(() => { const id = setInterval(() => tick((x) => x + 1), 3000); return () => clearInterval(id); }, []);
 
   const step = async (action, msg) => {
     setBusy(action);
@@ -57,37 +103,47 @@ function ActiveTrip({ ride, onChange, gps }) {
   // Prefer this phone's own GPS for the car on the map
   const live = gps ? { ...ride, driverLocation: { ...gps, at: new Date().toISOString() } } : ride;
   const st = carState(live);
-  const map = useMemo(() => ({ points: tripPoints(ride, st.car), path: routePath(ride) }), [ride, st.car && st.car.lat, st.car && st.car.lng]); // eslint-disable-line react-hooks/exhaustive-deps
-  const first = ride.riderName.split(" ")[0];
+  const map = useMemo(() => ({ points: tripPoints(ride.mode === "rental" ? { pickup: ride.pickup } : ride, st.car), path: ride.mode === "rental" ? null : routePath(ride) }), [ride, st.car && st.car.lat, st.car && st.car.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+  const first = (ride.passenger ? ride.passenger.name : ride.riderName).split(" ")[0];
+  const phone = ride.passenger ? ride.passenger.phone : ride.riderPhone;
+  const parcel = ride.mode === "parcel";
+  const rental = ride.mode === "rental";
   const navTo = ride.status === "accepted" ? directionsUrl(ride.pickup) : directionsUrl(ride.dropoff, ride.stops || []);
-  const label = ride.status === "accepted" ? (ride.arrivedAt ? t("Waiting for {name}", { name: first }) : t("Heading to pickup · {n} min", { n: st.eta })) : t("On trip · {n} min left", { n: st.eta });
+  const label = ride.status === "accepted" ? (ride.arrivedAt ? t("Waiting for {name}", { name: first }) : t("Heading to pickup · {n} min", { n: st.eta }))
+    : rental ? t("Rental in progress") : t("On trip · {n} min left", { n: st.eta });
+  const title = ride.status === "accepted" ? (parcel ? t("Collect the parcel from {name}", { name: first }) : t("Pick up {name}", { name: first }))
+    : parcel ? t("Deliver to {name}", { name: ride.parcel.recipientName }) : rental ? t("Rental with {name}", { name: first }) : t("Drop off at {place}", { place: ride.dropoff.name });
+  const doneMsg = ride.paymentMethod === "cash" ? t("Trip complete. Cash collected.") : t("Trip complete. The rider will pay with bKash.");
 
   return (
     <div className="grid duo">
       <div className="card stack lg">
         <div className="stack sm">
-          <Status status={ride.status} label={label} />
-          <h2 style={{ fontSize: 24 }}>{ride.status === "accepted" ? t("Pick up {name}", { name: first }) : t("Drop off at {place}", { place: ride.dropoff.name })}</h2>
+          <div className="row wrap" style={{ gap: 8 }}><Status status={ride.status} label={label} /><ModeBadge ride={ride} /></div>
+          <h2 style={{ fontSize: 24 }}>{title}</h2>
         </div>
         <div className="driver-card">
           <Avatar name={ride.riderName} photo={ride.riderPhoto} size="lg" />
-          <div className="grow"><div className="bold">{ride.riderName}</div><div className="small muted">{t("Rider")}</div></div>
-          {ride.riderPhone && <a className="icon-btn" href={`tel:${ride.riderPhone}`} aria-label={t("Call rider")}><Icon name="phone" /></a>}
+          <div className="grow"><div className="bold">{ride.riderName}</div><div className="small muted">{parcel ? t("Sender") : ride.passenger ? t("Booked for {name}", { name: ride.passenger.name }) : t("Rider")}</div></div>
+          {phone && <a className="icon-btn" href={`tel:${phone}`} aria-label={t("Call rider")}><Icon name="phone" /></a>}
         </div>
         <div className="row tools-row">
-          <a className="btn btn-gold grow" href={navTo} target="_blank" rel="noreferrer"><Icon name="navigation" size={18} />{t("Navigate")}</a>
+          {!rental && <a className="btn btn-gold grow" href={navTo} target="_blank" rel="noreferrer"><Icon name="navigation" size={18} />{t("Navigate")}</a>}
+          <CallButton ride={ride} me="driver" email={user.email} block />
           <ChatButton ride={ride} me="driver" email={user.email} block />
           <SafetyButton ride={ride} me="driver" email={user.email} block />
         </div>
+        <TripExtras ride={ride} viewer="driver" />
         <div className="panel stack sm">
-          <RouteMini pickup={ride.pickup.name} dropoff={ride.dropoff.name} stops={(ride.stops || []).map((p) => p.name)} />
+          <RouteMini pickup={ride.pickup.name} dropoff={rental ? t("Wherever the rider asks") : ride.dropoff.name} stops={(ride.stops || []).map((p) => p.name)} />
           <hr className="divider" />
-          <div className="row between small"><span className="muted">{ride.km} km · about {ride.minutes} min</span>
+          <div className="row between small"><span className="muted">{rental ? t("{n} hours booked", { n: ride.hours }) : t("{km} km · about {n} min", { km: num(ride.km), n: ride.minutes })}</span>
             <b>{t("You earn {amount}", { amount: taka(earning(ride)) })}</b></div>
         </div>
+        {rental && ride.status === "ongoing" && <RentalClock ride={ride} />}
         {ride.status === "ongoing" && ride.paymentMethod === "cash" && (
           <div className="panel small" style={{ borderColor: "rgba(52,211,153,.35)" }}>
-            <b>Collect {taka(ride.fare)} in cash</b> when you arrive, then complete the trip.
+            <b>{t("Collect {amount} in cash", { amount: taka(ride.fare) })}</b> {rental ? t("when the rental ends (plus any extra time), then end it here.") : t("when you arrive, then complete the trip.")}
             {ride.discount > 0 && <div className="tiny muted" style={{ marginTop: 4 }}>{t("The rider used promo {code}. Jatrify adds the {amount} discount to your earnings.", { code: ride.promoCode, amount: taka(ride.discount) })}</div>}
           </div>
         )}
@@ -99,7 +155,7 @@ function ActiveTrip({ ride, onChange, gps }) {
         ) : ride.status === "accepted" ? (
           <div className="stack sm">
             <DriverWait arrivedAt={ride.arrivedAt} />
-            <button className="btn btn-gold btn-lg" disabled={!!busy} onClick={() => step("start", t("Trip started"))}>{busy === "start" ? <Spinner /> : t("Rider is in, start trip")}</button>
+            <button className="btn btn-gold btn-lg" disabled={!!busy} onClick={() => setAskPin(true)}><Icon name="key" size={18} />{parcel ? t("Parcel collected, enter PIN") : t("Rider is in, enter PIN")}</button>
             {minutesSince(ride.arrivedAt) >= 5 ? (
               <button className="btn btn-outline" disabled={!!busy} onClick={async () => {
                 setBusy("noshow");
@@ -110,14 +166,15 @@ function ActiveTrip({ ride, onChange, gps }) {
             ) : <span className="tiny muted center">{t("If the rider doesn't come, you can cancel with a no-show fee after 5 minutes.")}</span>}
           </div>
         ) : (
-          <button className="btn btn-success btn-lg" disabled={!!busy} onClick={() => step("complete", ride.paymentMethod === "cash" ? "Trip complete. Cash collected." : "Trip complete. The rider will pay with bKash.")}>
-            {busy === "complete" ? <Spinner /> : "Complete trip"}
+          <button className="btn btn-success btn-lg" disabled={!!busy} onClick={() => step("complete", doneMsg)}>
+            {busy === "complete" ? <Spinner /> : parcel ? t("Parcel delivered") : rental ? t("End rental") : t("Complete trip")}
           </button>
         )}
       </div>
       <div className="card" style={{ padding: 0, overflow: "hidden", minHeight: 380 }}>
-        <MapView points={map.points} path={map.path} progress={st.progress} approach={ride.status === "accepted" && !ride.arrivedAt} padding={70} interactive />
+        <MapView points={map.points} path={map.path} progress={rental ? null : st.progress} approach={ride.status === "accepted" && !ride.arrivedAt} padding={70} interactive />
       </div>
+      {askPin && <PinModal ride={ride} onClose={() => setAskPin(false)} onStarted={(r) => { setAskPin(false); toast.success(parcel ? t("Delivery started") : t("Trip started")); onChange(r, r); }} />}
       {confirm && (
         <Confirm title={t("Cancel this trip?")} danger confirmLabel={t("Cancel trip")} onClose={() => setConfirm(false)}
           message={t("The request goes back to other nearby drivers. Cancelling often lowers your reliability.")}
@@ -130,7 +187,34 @@ function ActiveTrip({ ride, onChange, gps }) {
   );
 }
 
-function Requests({ onAccepted }) {
+// A trip accepted while finishing the current one
+function NextTrip({ ride, onCancelled }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <div className="card stack sm next-trip">
+      <div className="row between wrap" style={{ gap: 8 }}>
+        <b className="row" style={{ gap: 8 }}><Icon name="clock" size={18} style={{ color: "var(--gold)" }} />{t("Next trip, right after this one")}</b>
+        <span className="row" style={{ gap: 8 }}><ModeBadge ride={ride} /><b>{taka(earning(ride))}</b></span>
+      </div>
+      <RouteMini pickup={ride.pickup.name} dropoff={ride.dropoff.name} />
+      <div className="row between small">
+        <span className="muted">{ride.riderName} · {t("{name} has been told you're finishing a nearby trip.", { name: ride.riderName.split(" ")[0] })}</span>
+        <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(true)}>{t("Cancel")}</button>
+      </div>
+      {confirm && (
+        <Confirm title={t("Cancel your next trip?")} danger confirmLabel={t("Cancel trip")} onClose={() => setConfirm(false)} message={t("The request goes back to other nearby drivers.")}
+          onConfirm={async () => {
+            try { await api(`/rides/${ride._id}/cancel`, { method: "PATCH", body: { email: user.email } }); toast.info(t("Trip cancelled")); onCancelled(); }
+            catch (err) { toast.error(t("Couldn't cancel"), err.message); }
+          }} />
+      )}
+    </div>
+  );
+}
+
+function Requests({ onAccepted, queue }) {
   const { user } = useAuth();
   const toast = useToast();
   const [list, setList] = useState(null);
@@ -139,43 +223,54 @@ function Requests({ onAccepted }) {
 
   const accept = async (r) => {
     setBusy(r._id);
-    try { const ride = await api(`/rides/${r._id}/accept`, { method: "PATCH", body: { driverEmail: user.email } }); toast.success(t("Ride accepted"), `Head to ${ride.pickup.name}.`); onAccepted(ride); }
-    catch (err) { toast.error(t("Couldn't accept"), err.message); setList((l) => l && l.filter((x) => x._id !== r._id)); }
+    try {
+      const ride = await api(`/rides/${r._id}/accept`, { method: "PATCH", body: { driverEmail: user.email } });
+      toast.success(t("Ride accepted"), ride.queued ? t("It starts as soon as you finish this trip.") : t("Head to {place}.", { place: ride.pickup.name }));
+      onAccepted(ride);
+    } catch (err) { toast.error(t("Couldn't accept"), err.message); setList((l) => l && l.filter((x) => x._id !== r._id)); }
     setBusy("");
   };
 
-  if (!list) return <div className="skeleton" style={{ height: 120 }} />;
+  if (!list) return queue ? null : <div className="skeleton" style={{ height: 120 }} />;
   if (!list.length) {
+    if (queue) return null;
     return (
       <Empty icon="route" title={t("Waiting for ride requests")}>
-        New requests for your vehicle type appear here automatically, closest first. Keep this page open.
+        {t("New requests for your vehicle type appear here automatically, closest first. Keep this page open.")}
       </Empty>
     );
   }
   return (
     <div className="stack">
+      {queue && <b>{t("Requests near your drop-off")}</b>}
       {list.map((r, i) => (
         <div key={r._id} className={`request ${i === 0 ? "new" : ""}`}>
           <div className="row between">
             <div className="row" style={{ gap: 10 }}>
               <Avatar name={r.riderName} photo={r.riderPhoto} size="sm" />
               <div>
-                <div className="bold small">{r.riderName}</div>
+                <div className="bold small">{r.passenger ? `${r.passenger.name} (${t("booked by {name}", { name: r.riderName.split(" ")[0] })})` : r.riderName}</div>
                 <div className="tiny muted row" style={{ gap: 4 }}>
-                  {r.riderRating ? <><Icon name="star" fill="currentColor" size={11} style={{ color: "var(--gold)" }} />{r.riderRating.rating}</> : "New rider"}
+                  {r.riderRating ? <><Icon name="star" fill="currentColor" size={11} style={{ color: "var(--gold)" }} />{num(r.riderRating.rating)}</> : t("New rider")}
                   <span>· {timeAgo(r.requestedAt || r.createdAt)}</span>
                 </div>
               </div>
             </div>
             <div className="center">
               <div className="bold" style={{ fontSize: 20 }}>{taka(earning(r))}</div>
-              <div className="tiny muted">{r.surge > 1 ? <span className="surge"><Icon name="bolt" size={10} />{r.surge}×</span> : null} {r.paymentMethod === "bkash" ? "bKash" : "Cash"}</div>
+              <div className="tiny muted">{r.surge > 1 ? <span className="surge"><Icon name="bolt" size={10} />{num(r.surge)}×</span> : null} {r.paymentMethod === "bkash" ? "bKash" : t("Cash")}</div>
             </div>
           </div>
-          <RouteMini pickup={r.pickup.name} dropoff={r.dropoff.name} stops={(r.stops || []).map((p) => p.name)} />
+          <div className="row wrap" style={{ gap: 6 }}>
+            <ModeBadge ride={r} />
+            {r.queue && <span className="badge gray"><Icon name="clock" size={12} />{t("After this trip")}</span>}
+            {r.parcel && <span className="tiny muted">{r.parcel.item} · {r.parcel.size === "medium" ? t("Medium") : t("Small")}</span>}
+          </div>
+          <RouteMini pickup={r.pickup.name} dropoff={r.mode === "rental" ? t("Wherever the rider asks") : r.dropoff.name} stops={(r.stops || []).map((p) => p.name)} />
+          <PrefChips prefs={r.prefs} />
           <div className="row between">
-            <span className="small muted">{r.pickupKm != null ? <><b className="text-2">{num(r.pickupKm)} {t("km")}</b> {t("to pickup")} · </> : null}{t("{n} km trip", { n: r.km })}</span>
-            <button className="btn btn-gold" disabled={!!busy} onClick={() => accept(r)}>{busy === r._id ? <Spinner /> : "Accept ride"}</button>
+            <span className="small muted">{r.pickupKm != null ? <><b className="text-2">{num(r.pickupKm)} {t("km")}</b> {t("to pickup")} · </> : null}{r.mode === "rental" ? t("{n} hours", { n: r.hours }) : t("{n} km trip", { n: r.km })}</span>
+            <button className="btn btn-gold" disabled={!!busy} onClick={() => accept(r)}>{busy === r._id ? <Spinner /> : t("Accept ride")}</button>
           </div>
         </div>
       ))}
@@ -191,19 +286,66 @@ function RateRider({ ride, onDone }) {
   const first = ride.riderName.split(" ")[0];
   const send = async () => {
     setBusy(true);
-    try { await api(`/rides/${ride._id}/rate-rider`, { method: "PATCH", body: { driverEmail: user.email, rating } }); toast.success(`Thanks! You rated ${first}.`); onDone(); }
+    try { await api(`/rides/${ride._id}/rate-rider`, { method: "PATCH", body: { driverEmail: user.email, rating } }); toast.success(t("Thanks! You rated {name}.", { name: first })); onDone(); }
     catch (err) { toast.error(t("Couldn't save rating"), err.message); onDone(); }
     setBusy(false);
   };
   return (
     <div className="card stack fade-in" style={{ borderColor: "rgba(245,197,66,.35)" }}>
       <div className="row between wrap">
-        <div><b style={{ fontSize: 18 }}>{t("How was {name}?", { name: first })}</b><div className="small muted">{ride.pickup.name} → {ride.dropoff.name} · {taka(earning(ride))}{ride.tip ? ` + ${taka(ride.tip)} ${t("tip")}` : ""}</div></div>
+        <div><b style={{ fontSize: 18 }}>{t("How was {name}?", { name: first })}</b><div className="small muted">{ride.pickup.name} → {destLabel(ride)} · {taka(earning(ride))}{ride.tip ? ` + ${taka(ride.tip)} ${t("tip")}` : ""}</div></div>
         <Stars value={rating} onChange={setRating} />
       </div>
       <div className="row">
-        <button className="btn btn-gold grow" onClick={send} disabled={busy}>{busy ? <Spinner /> : "Rate rider"}</button>
+        <button className="btn btn-gold grow" onClick={send} disabled={busy}>{busy ? <Spinner /> : t("Rate rider")}</button>
         <button className="btn btn-ghost" onClick={onDone}>{t("Skip")}</button>
+      </div>
+    </div>
+  );
+}
+
+// Heading somewhere? Only see trips that take you closer.
+function DestinationFilter({ value, onChange }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [editing, setEditing] = useState(false);
+  const save = async (place) => {
+    try { const r = await api(`/driver/${enc(user.email)}/destination`, { method: "PATCH", body: { place } }); onChange(r.destFilter); setEditing(false); toast.info(place ? t("Showing trips toward {place}", { place: place.name }) : t("Showing all trips")); }
+    catch (err) { toast.error(t("Couldn't update"), err.message); }
+  };
+  return (
+    <div className="card tight stack sm">
+      <div className="row between wrap" style={{ gap: 8 }}>
+        <b className="row" style={{ gap: 8 }}><Icon name="navigation" size={17} style={{ color: "var(--gold)" }} />{t("Heading somewhere?")}</b>
+        {value ? <button className="link-btn" onClick={() => save(null)}><Icon name="close" size={15} />{t("Turn off")}</button>
+          : !editing && <button className="link-btn" onClick={() => setEditing(true)}><Icon name="plus" size={15} />{t("Set destination")}</button>}
+      </div>
+      {value ? <p className="small">{t("Only showing trips that take you toward {place}.", { place: value.name })}</p>
+        : editing ? <PlaceInput kind="to" value={null} onChange={(p) => p && save(p)} placeholder={t("Where are you heading?")} autoFocus />
+          : <p className="tiny muted">{t("Going home or to another area? Set it and you'll only see trips in that direction.")}</p>}
+    </div>
+  );
+}
+
+// Busy areas in the last hour
+function DemandMap({ me }) {
+  const { user } = useAuth();
+  const [data, setData] = useState(null);
+  usePoll(async () => { try { setData(await api(`/drivers/heatmap?driver=${enc(user.email)}`)); } catch { /* keep old */ } }, 30000, true, [user.email]);
+  const pts = useMemo(() => (me ? [{ ...me, kind: "pickup" }] : []), [me && me.lat, me && me.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+  const surge = data && data.myType ? data.surge[data.myType] : 1;
+  return (
+    <div className="card stack sm" style={{ padding: 0, overflow: "hidden" }}>
+      <div className="row between wrap" style={{ padding: "14px 16px 0", gap: 8 }}>
+        <b className="row" style={{ gap: 8 }}><Icon name="flame" size={17} style={{ color: "#f97316" }} />{t("Busy areas")}</b>
+        {surge > 1 ? <span className="surge"><Icon name="bolt" size={11} />{t("Busy-time prices {x}× for your type", { x: num(surge) })}</span> : <span className="tiny muted">{t("Requests in the last hour")}</span>}
+      </div>
+      <div style={{ height: 300 }}>
+        <MapView points={pts.length ? pts : (data && data.cells.length ? [{ ...data.cells[0], kind: "dot" }] : [])} heat={data ? data.cells : null} maxZoom={13} padding={40} interactive />
+      </div>
+      <div className="tiny muted row" style={{ gap: 14, padding: "0 16px 12px" }}>
+        <span className="row" style={{ gap: 6 }}><span className="heat-key open" />{t("Riders waiting now")}</span>
+        <span className="row" style={{ gap: 6 }}><span className="heat-key" />{t("Recent requests")}</span>
       </div>
     </div>
   );
@@ -225,6 +367,7 @@ export function Drive() {
   const [toggling, setToggling] = useState(false);
   const [stats, setStats] = useState(null);
   const [skipRate, setSkipRate] = useState(null);
+  const [showMap, setShowMap] = useState(false);
 
   const load = useCallback(async () => {
     try { setState(await api(`/driver/${enc(user.email)}`)); setError(""); } catch (err) { setError(err.message); }
@@ -238,42 +381,66 @@ export function Drive() {
 
   const toggle = async () => {
     setToggling(true);
-    try { const r = await api(`/driver/${enc(user.email)}/online`, { method: "PATCH", body: { online: !state.online } }); setState((s) => ({ ...s, online: r.online })); toast.info(r.online ? "You're online" : "You're offline", r.online ? "Ride requests will appear below." : "You won't receive new requests."); }
-    catch (err) { toast.error(t("Couldn't change status"), err.message); }
+    try {
+      const r = await api(`/driver/${enc(user.email)}/online`, { method: "PATCH", body: { online: !state.online } });
+      setState((s) => ({ ...s, online: r.online, onlineMinutes: r.onlineMinutes ?? s.onlineMinutes }));
+      toast.info(r.online ? t("You're online") : t("You're offline"), r.online ? t("Ride requests will appear below.") : t("You won't receive new requests."));
+    } catch (err) { toast.error(t("Couldn't change status"), err.message); }
     setToggling(false);
   };
   const toRate = state.rateRider && state.rateRider._id !== skipRate ? state.rateRider : null;
   const [gTone, gText] = GPS_TEXT[gps.status] || [];
+  const mins = state.onlineMinutes || 0;
+  const maxM = state.maxOnlineMinutes || 720;
+  const nearLimit = mins >= maxM - 60;
+  const me = gps.position || state.location;
 
   return (
     <>
-      <PageHead title={`Hi, ${profile.name.split(" ")[0]}`} sub={state.vehicle ? `${state.vehicle.model} · ${state.vehicle.plate}` : "Let's get you on the road."} />
+      <PageHead title={t("Hi, {name}", { name: profile.name.split(" ")[0] })} sub={state.vehicle ? `${state.vehicle.model} · ${state.vehicle.plate}` : t("Let's get you on the road.")} />
       {!state.vehicle ? (
         <Empty icon="car" title={t("You need a vehicle to start driving")} action={<Link to="/dashboard/vehicle" className="btn btn-gold">{t("Find a vehicle to drive")}</Link>}>
-          Apply to drive an approved vehicle from a fleet owner. Once they accept, you can go online here.
+          {t("Apply to drive an approved vehicle from a fleet owner. Once they accept, you can go online here.")}
         </Empty>
       ) : (
         <div className="stack lg">
           <div className="grid four">
             <Stat label={t("Today")} value={taka(stats?.todayEarnings || 0)} icon="wallet" accent hint={plural(stats?.todayTrips || 0, "trip")} />
-            <Stat label={t("All-time earnings")} value={taka(stats?.earnings || 0)} icon="chart" hint={stats?.tips ? `incl. ${taka(stats.tips)} tips` : undefined} />
-            <Stat label={t("Trips")} value={stats?.trips ?? "—"} icon="route" />
-            <Stat label={t("Rating")} value={stats?.rating ? `${stats.rating} ★` : "New"} icon="star" hint={stats?.ratingCount ? plural(stats.ratingCount, "rating") : undefined} />
+            <Stat label={t("All-time earnings")} value={taka(stats?.earnings || 0)} icon="chart" hint={stats?.tips ? t("incl. {tips} tips", { tips: taka(stats.tips) }) : undefined} />
+            <Stat label={t("Trips")} value={num(stats?.trips ?? 0)} icon="route" />
+            <Stat label={t("Rating")} value={stats?.rating ? `${num(stats.rating)} ★` : t("New")} icon="star" hint={stats?.ratingCount ? plural(stats.ratingCount, "rating") : undefined} />
           </div>
           {toRate && !state.activeRide && <RateRider ride={toRate} onDone={() => { setSkipRate(toRate._id); load(); }} />}
           {state.activeRide ? (
-            <ActiveTrip ride={state.activeRide} gps={gps.position} onChange={(r, done) => { setState((s) => ({ ...s, activeRide: r })); if (done && done.status === "completed") load(); }} />
+            <>
+              <ActiveTrip ride={state.activeRide} gps={gps.position} onChange={(r, done) => { setState((s) => ({ ...s, activeRide: r })); if (!r || (done && done.status === "completed")) load(); }} />
+              {state.nextRide ? <NextTrip ride={state.nextRide} onCancelled={load} />
+                : state.activeRide.status === "ongoing" && state.activeRide.mode !== "rental" && <Requests queue onAccepted={() => load()} />}
+            </>
           ) : (
             <>
               <div className={`online-card ${state.online ? "on" : ""}`}>
                 <button className={`switch ${state.online ? "on" : ""}`} onClick={toggle} disabled={toggling} aria-pressed={state.online} aria-label={t("Online status")} />
                 <div className="grow">
-                  <div className="bold" style={{ fontSize: 18 }}>{state.online ? "You're online" : "You're offline"}</div>
-                  <div className="small muted">{state.online ? `Receiving ${typesById[state.vehicle.type]?.name} requests across Dhaka` : "Go online to start receiving ride requests"}</div>
-                  {state.online && gText && <div className="tiny row" style={{ gap: 6, marginTop: 6, color: `var(--${gTone})` }}>{gps.status === "on" ? <span className="live-dot" /> : <Icon name="locate" size={13} />}{gText}</div>}
+                  <div className="bold" style={{ fontSize: 18 }}>{state.online ? t("You're online") : t("You're offline")}</div>
+                  <div className="small muted">{state.online ? t("Receiving {type} requests across Dhaka", { type: typesById[state.vehicle.type]?.name }) : t("Go online to start receiving ride requests")}</div>
+                  {state.online && gText && <div className="tiny row" style={{ gap: 6, marginTop: 6, color: `var(--${gTone})` }}>{gps.status === "on" ? <span className="live-dot" /> : <Icon name="locate" size={13} />}{t(gText)}</div>}
+                  <div className={`tiny row hours-meter ${nearLimit ? "warn" : ""}`} style={{ gap: 6, marginTop: 6 }}>
+                    <Icon name="clock" size={13} />{t("Online today: {used} of {max} hours", { used: hm(mins), max: Math.round(maxM / 60) })}
+                  </div>
                 </div>
                 <div className="hide-sm" style={{ width: 110 }}><VehicleArt type={state.vehicle.type} /></div>
               </div>
+              {state.online && (
+                <div className="grid duo">
+                  <DestinationFilter value={state.destFilter} onChange={(d) => setState((s) => ({ ...s, destFilter: d }))} />
+                  <div className="card tight row between" style={{ gap: 10 }}>
+                    <div><b className="row" style={{ gap: 8 }}><Icon name="flame" size={17} style={{ color: "#f97316" }} />{t("Where are riders?")}</b><div className="tiny muted">{t("See busy areas from the last hour.")}</div></div>
+                    <button className="btn btn-outline btn-sm" onClick={() => setShowMap((x) => !x)}>{showMap ? t("Hide map") : t("Show map")}</button>
+                  </div>
+                </div>
+              )}
+              {state.online && showMap && <DemandMap me={me} />}
               {state.online && <Requests onAccepted={(ride) => setState((s) => ({ ...s, activeRide: ride }))} />}
             </>
           )}
@@ -369,42 +536,73 @@ export function DocPhoto({ id, label = "View photo" }) {
   );
 }
 
-// Upload button that shrinks the photo and sends it to /documents
+// Upload a document photo with its expiry date. The photo is shrunk before sending.
 export function DocUpload({ kind, onDone, label, className = "btn btn-outline" }) {
   const toast = useToast();
   const { user } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [expiry, setExpiry] = useState("");
+  const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
-  const pickFile = async (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    setBusy(true);
+  const [error, setError] = useState("");
+  const today = new Date(Date.now() + 6 * 3600 * 1000).toISOString().slice(0, 10);
+  const send = async (e) => {
+    // This form can sit inside another one (e.g. "Add vehicle"), so don't let the submit reach it
+    e.preventDefault(); e.stopPropagation(); setBusy(true); setError("");
     try {
       const data = await compressImage(file);
-      const doc = await api("/documents", { method: "POST", body: { email: user.email, kind, data } });
+      const doc = await api("/documents", { method: "POST", body: { email: user.email, kind, data, expiresAt: expiry } });
       toast.success(t("Photo uploaded"));
+      setOpen(false); setFile(null); setExpiry("");
       onDone(doc);
-    } catch (err) { toast.error(t("Upload failed"), err.message); }
+    } catch (err) { setError(err.message); }
     setBusy(false);
   };
   return (
-    <label className={className} style={{ cursor: "pointer" }}>
-      <input type="file" accept="image/*" capture="environment" onChange={pickFile} hidden />
-      {busy ? <Spinner /> : <><Icon name="upload" size={16} />{label}</>}
-    </label>
+    <>
+      <button type="button" className={className} onClick={(e) => { e.stopPropagation(); setOpen(true); }}><Icon name="upload" size={16} />{label}</button>
+      {open && (
+        <Modal title={kind === "licence" ? t("Upload your driving licence") : t("Upload the registration papers")} onClose={() => setOpen(false)} width={440}>
+          <form className="stack" onSubmit={send}>
+            <label className="file-pick">
+              <input type="file" accept="image/*" capture="environment" onChange={(e) => setFile(e.target.files && e.target.files[0])} />
+              <Icon name="upload" size={18} /><span className="grow ellipsis">{file ? file.name : t("Choose or take a photo")}</span>
+            </label>
+            <div className="field">
+              <label className="label" htmlFor={`exp-${kind}`}>{t("Expiry date")}</label>
+              <input id={`exp-${kind}`} className="input" type="date" min={today} value={expiry} onChange={(e) => setExpiry(e.target.value)} required />
+              <span className="hint">{t("As printed on the document. We'll remind you a month before it expires.")}</span>
+            </div>
+            <FormError error={error} />
+            <button className="btn btn-gold btn-lg" disabled={busy || !file || !expiry}>{busy ? <Spinner /> : t("Upload")}</button>
+          </form>
+        </Modal>
+      )}
+    </>
   );
 }
 
-function LicenceCard({ docId, onUploaded }) {
+const daysUntil = (date) => Math.ceil((new Date(`${date}T23:59:59+06:00`).getTime() - Date.now()) / 864e5);
+export function ExpiryNote({ date }) {
+  if (!date) return null;
+  const d = daysUntil(date);
+  if (d < 0) return <span className="badge red">{t("Expired {date}", { date })}</span>;
+  if (d <= 30) return <span className="badge amber">{t("Expires in {n} days", { n: d })}</span>;
+  return <span className="tiny muted">{t("Valid until {date}", { date })}</span>;
+}
+
+function LicenceCard({ docId, expiry, onUploaded }) {
+  const bad = !docId || (expiry && daysUntil(expiry) <= 30);
   return (
-    <div className="card row wrap" style={{ marginBottom: 22, gap: 14, borderColor: docId ? "var(--line)" : "rgba(251,191,36,.4)" }}>
-      <Icon name="card" size={24} style={{ color: docId ? "var(--green)" : "var(--amber)" }} />
+    <div className="card row wrap" style={{ marginBottom: 22, gap: 14, borderColor: bad ? "rgba(251,191,36,.4)" : "var(--line)" }}>
+      <Icon name="card" size={24} style={{ color: bad ? "var(--amber)" : "var(--green)" }} />
       <div className="grow">
         <b>{t("Your driving licence")}</b>
         <div className="small muted">{docId ? t("Uploaded. Owners you apply to can see it.") : t("Upload a clear photo of your licence before applying. Owners check it before approving you.")}</div>
+        {docId && <div style={{ marginTop: 4 }}>{expiry ? <ExpiryNote date={expiry} /> : <span className="tiny" style={{ color: "var(--amber)" }}>{t("Add the expiry date by uploading the licence again.")}</span>}</div>}
       </div>
       {docId && <DocPhoto id={docId} label={t("View licence")} />}
-      <DocUpload kind="licence" label={docId ? t("Replace photo") : t("Upload licence photo")} className={docId ? "btn btn-ghost btn-sm" : "btn btn-gold"} onDone={onUploaded} />
+      <DocUpload kind="licence" label={docId ? t("Replace photo") : t("Upload licence photo")} className={docId && !bad ? "btn btn-ghost btn-sm" : "btn btn-gold"} onDone={onUploaded} />
     </div>
   );
 }
@@ -464,7 +662,7 @@ export function DriverVehicle() {
   return (
     <>
       <PageHead title={t("Find a vehicle")} sub={t("Apply to drive an approved vehicle. Its owner reviews your application.")} />
-      <LicenceCard docId={profile?.licenceDocId} onUploaded={() => refreshProfile()} />
+      <LicenceCard docId={profile?.licenceDocId} expiry={profile?.licenceExpiry} onUploaded={() => refreshProfile()} />
       {apps.length > 0 && (
         <div className="card stack" style={{ marginBottom: 22 }}>
           <b className="card-title">{t("My applications")}</b>
@@ -518,6 +716,34 @@ function Payouts() {
   );
 }
 
+// Last 7 days, plus how reliably the driver finishes accepted trips
+function WeekCard({ stats }) {
+  const max = Math.max(1, ...stats.week.map((d) => d.earnings));
+  const day = (date) => new Date(`${date}T12:00:00+06:00`).toLocaleDateString(locale(), { weekday: "short" });
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="row between wrap" style={{ gap: 8 }}>
+        <b>{t("This week")}</b>
+        <span className="small muted">{t("{amount} from {n} trips", { amount: taka(stats.weekEarnings), n: stats.weekTrips })}</span>
+      </div>
+      <div className="week-bars" role="img" aria-label={t("Earnings for the last 7 days")}>
+        {stats.week.map((d) => (
+          <div key={d.date} className="wb">
+            <span className="tiny">{d.earnings ? taka(d.earnings) : ""}</span>
+            <div className="bar"><div style={{ height: `${Math.max(d.earnings ? 6 : 2, (d.earnings / max) * 100)}%` }} /></div>
+            <span className="tiny muted">{day(d.date)}</span>
+          </div>
+        ))}
+      </div>
+      <div className="grid three" style={{ gap: 10, marginTop: 10 }}>
+        <div><div className="tiny muted">{t("Trips accepted")}</div><b>{num(stats.accepts || 0)}</b></div>
+        <div><div className="tiny muted">{t("Cancelled by you")}</div><b style={{ color: stats.cancelRate > 10 ? "var(--red)" : undefined }}>{stats.cancelRate == null ? "—" : `${num(stats.cancelRate)}%`}</b></div>
+        <div><div className="tiny muted">{t("Online today")}</div><b>{hm(stats.onlineMinutes || 0)}</b></div>
+      </div>
+    </div>
+  );
+}
+
 export function Earnings() {
   useTitle(t("Earnings"));
   const { user } = useAuth();
@@ -538,6 +764,7 @@ export function Earnings() {
         <Stat label={t("Completed trips")} value={num(stats?.trips ?? 0)} icon="route" />
         <Stat label={t("Average rating")} value={stats?.rating ? `${num(stats.rating)} ★` : "—"} icon="star" />
       </div>
+      {stats && stats.week && <WeekCard stats={stats} />}
       {stats && stats.net != null && (
         <div className="card" style={{ marginBottom: 24 }}>
           <b>{t("Your payout")}</b>

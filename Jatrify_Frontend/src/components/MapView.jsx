@@ -126,7 +126,7 @@ function Car({ x, y, angle, big = true }) {
  * interactive: drag to move, wheel/pinch/buttons to zoom, "recenter" to fit the trip again
  * pick:        { start: {lat,lng}, onMove(center) } shows a pin in the middle; moving the map moves the spot
  */
-export default function MapView({ points = [], path = null, route = false, progress = null, cars = [], approach = false, padding = 70, maxZoom = 16, className = "", interactive = false, pick = null }) {
+export default function MapView({ points = [], path = null, route = false, progress = null, cars = [], approach = false, padding = 70, maxZoom = 16, className = "", interactive = false, pick = null, heat = null }) {
   const ref = useRef(null);
   const { w, h } = useSize(ref);
   const [loaded, setLoaded] = useState({});
@@ -254,6 +254,17 @@ export default function MapView({ points = [], path = null, route = false, progr
       )}
       {view && (
         <svg className="overlay">
+          {heat && (() => {
+            // Demand heat: one soft circle per ~1 km cell, stronger where more riders asked for rides
+            const max = Math.max(1, ...heat.map((c) => c.count));
+            return heat.map((c, i) => {
+              const s = view.toScreen(c);
+              const edge = view.toScreen({ lat: c.lat, lng: c.lng + 0.007 });
+              const r = Math.max(14, Math.abs(edge.x - s.x));
+              const a = 0.18 + 0.42 * (c.count / max);
+              return <circle key={`h${i}`} className="heat" cx={s.x} cy={s.y} r={r} fill={c.open ? "#f97316" : "#f5c542"} fillOpacity={a} stroke="none" />;
+            });
+          })()}
           {cars.map((c, i) => { const s = view.toScreen(c); return <Car key={`n${i}`} x={s.x} y={s.y} angle={c.heading} big={false} />; })}
           {routeD && <path d={routeD} fill="none" stroke="#000" strokeOpacity=".55" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" />}
           {routeD && <path className="route-line" d={routeD} fill="none" stroke={progress != null ? "#f5f5f4" : "#f5c542"} strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />}

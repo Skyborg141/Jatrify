@@ -71,7 +71,10 @@ export function NotificationBell() {
       // Show anything new as a pop-up (and a system notification if the tab is in the background)
       if (seen.current && newest && newest._id !== seen.current && !newest.read) {
         const fresh = d.items.filter((n) => !n.read && n.createdAt > (d.items.find((x) => x._id === seen.current)?.createdAt || ""));
-        fresh.slice(0, 2).forEach((n) => toast.info(n.title, n.body));
+        // The trip screens already show their own updates, so skip those pop-ups there.
+        const path = window.location.pathname;
+        const handled = (n) => (path === "/ride" && ["ride", "ridecheck", "call"].includes(n.tag)) || (path.startsWith("/dashboard/drive") && ["request", "call", "ride"].includes(n.tag));
+        fresh.filter((n) => !handled(n)).slice(0, 2).forEach((n) => toast.info(n.title, n.body));
         if (document.hidden && "Notification" in window && Notification.permission === "granted" && (await pushStatus()) !== "on") {
           fresh.slice(0, 1).forEach((n) => new Notification(n.title, { body: n.body, icon: "/icons/icon-192.png", tag: n.tag || undefined }));
         }
