@@ -1,12 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getLang } from "../lib/i18n";
 
 // A light map: dark map tiles with our own SVG markers and route on top. No map library needed.
 // Tiles: CARTO "Dark Matter" if VITE_CARTO_KEY is set (free key from carto.com/basemaps/apikey),
 // otherwise standard OpenStreetMap tiles, darkened with a CSS filter. Both work without paying. Everything is placed with the same Web Mercator
 // projection the tiles use, so markers and routes line up exactly with the streets.
 const TILE = 256;
+// Map labels follow the app language: CARTO's tiles have English names, OpenStreetMap's
+// show the local Bangla names. Without a CARTO key, OpenStreetMap is used in both languages.
 const CARTO_KEY = import.meta.env.VITE_CARTO_KEY;
-const tileUrl = (z, x, y) => (CARTO_KEY
+const cartoOn = () => !!CARTO_KEY && getLang() !== "bn";
+const tileUrl = (z, x, y) => (cartoOn()
   ? `https://basemaps.cartocdn.com/rastertiles/dark_all/${z}/${x}/${y}@2x.png?key=${encodeURIComponent(CARTO_KEY)}`
   : `https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
 const DHAKA = { lat: 23.7808, lng: 90.4074 };
@@ -232,7 +236,7 @@ export default function MapView({ points = [], path = null, route = false, progr
     <div ref={ref} className={`map ${interactive ? "interactive" : ""} ${className}`}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onWheel={onWheel}>
       {view && (
-        <div className={`tiles ${CARTO_KEY ? "" : "osm"}`}>
+        <div className={`tiles ${cartoOn() ? "" : "osm"}`}>
           {view.tiles.map((t) => (
             <img key={t.key} src={t.src} alt="" draggable="false" loading="lazy"
               onLoad={() => setLoaded((l) => ({ ...l, [t.key]: true }))}
@@ -278,7 +282,7 @@ export default function MapView({ points = [], path = null, route = false, progr
           )}
         </div>
       )}
-      <div className="attrib">© OpenStreetMap contributors{CARTO_KEY ? " © CARTO" : ""}</div>
+      <div className="attrib">© OpenStreetMap contributors{cartoOn() ? " © CARTO" : ""}</div>
     </div>
   );
 }
