@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icons";
 import { currentPosition, describePoint, inDhaka, localMatches, samePlace, searchPlaces } from "../lib/geo";
+import { t } from "../lib/i18n";
 
 const savedIcon = (label = "") => (/^home$/i.test(label) ? "home" : /^work|office$/i.test(label) ? "briefcase" : "star");
 
@@ -9,7 +10,7 @@ const savedIcon = (label = "") => (/^home$/i.test(label) ? "home" : /^work|offic
  * value / onChange: a place { name, area, lat, lng } or null
  * saved: the rider's saved places (shown first), locate: offer "Use current location"
  */
-export default function PlaceInput({ value, onChange, placeholder, kind = "from", exclude, autoFocus, saved = [], locate = false, onRemove, label }) {
+export default function PlaceInput({ value, onChange, placeholder, kind = "from", exclude, autoFocus, saved = [], recent = [], locate = false, onRemove, label }) {
   const [query, setQuery] = useState(value ? value.name : "");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -51,21 +52,23 @@ export default function PlaceInput({ value, onChange, placeholder, kind = "from"
     const notExcluded = (p) => !exclude || !samePlace(p, exclude);
     if (!searching) {
       if (locate) out.push({ special: "locate" });
-      saved.filter(notExcluded).forEach((p) => out.push({ place: p, icon: savedIcon(p.label), title: p.label, sub: p.name }));
-      localMatches("", 6).filter(notExcluded).forEach((p) => out.push({ place: p, icon: "pin", title: p.name, sub: `${p.area}, Dhaka` }));
+      saved.filter(notExcluded).forEach((p) => out.push({ place: p, icon: savedIcon(p.label), title: t(p.label), sub: p.name }));
+      recent.filter((p) => notExcluded(p) && !saved.some((s) => samePlace(s, p))).slice(0, 3)
+        .forEach((p) => out.push({ place: p, icon: "clock", title: p.name, sub: p.area ? `${t("Recent")} · ${p.area}` : t("Recent") }));
+      localMatches("", 6).filter(notExcluded).forEach((p) => out.push({ place: p, icon: "pin", title: p.name, sub: `${p.area}, ${t("Dhaka")}` }));
       return out;
     }
     const s = typed.toLowerCase();
     saved.filter((p) => notExcluded(p) && (p.label.toLowerCase().includes(s) || p.name.toLowerCase().includes(s)))
-      .forEach((p) => out.push({ place: p, icon: savedIcon(p.label), title: p.label, sub: p.name }));
+      .forEach((p) => out.push({ place: p, icon: savedIcon(p.label), title: t(p.label), sub: p.name }));
     const local = localMatches(typed, 4).filter(notExcluded);
-    local.forEach((p) => out.push({ place: p, icon: "pin", title: p.name, sub: `${p.area}, Dhaka` }));
+    local.forEach((p) => out.push({ place: p, icon: "pin", title: p.name, sub: `${p.area}, ${t("Dhaka")}` }));
     if (remote.q === typed) {
       remote.list.filter((p) => notExcluded(p) && !local.some((l) => l.name.toLowerCase() === p.name.toLowerCase()))
         .forEach((p) => out.push({ place: p, icon: "search", title: p.name, sub: p.area }));
     }
     return out;
-  }, [searching, typed, saved, exclude, locate, remote]);
+  }, [searching, typed, saved, recent, exclude, locate, remote]);
 
   const choose = (p) => { onChange(p); setQuery(p.name); setOpen(false); setNote(""); };
 
@@ -73,7 +76,7 @@ export default function PlaceInput({ value, onChange, placeholder, kind = "from"
     setLocating(true); setNote("");
     try {
       const pos = await currentPosition();
-      if (!inDhaka(pos)) throw new Error("You seem to be outside Dhaka. Search for a pickup point instead.");
+      if (!inDhaka(pos)) throw new Error(t("You seem to be outside Dhaka. Search for a pickup point instead."));
       choose(await describePoint(pos.lat, pos.lng));
     } catch (err) { setNote(err.message); }
     setLocating(false);
@@ -93,14 +96,14 @@ export default function PlaceInput({ value, onChange, placeholder, kind = "from"
     <div className="place" ref={wrap}>
       <div className="box">
         <span className={`pin ${kind}`}>{kind === "stop" && label}</span>
-        <input ref={input} value={locating ? "Finding you…" : query} placeholder={placeholder} autoFocus={autoFocus} aria-label={placeholder}
+        <input ref={input} value={locating ? t("Finding you…") : query} placeholder={placeholder} autoFocus={autoFocus} aria-label={placeholder}
           onFocus={(e) => { setOpen(true); e.target.select(); }}
           onChange={(e) => { setQuery(e.target.value); setOpen(true); setActive(0); if (value) onChange(null); }}
           onKeyDown={onKey} role="combobox" aria-expanded={open} />
         {onRemove ? (
-          <button className="clear" type="button" aria-label="Remove stop" onClick={onRemove}><Icon name="close" /></button>
+          <button className="clear" type="button" aria-label={t("Remove stop")} onClick={onRemove}><Icon name="close" /></button>
         ) : query && (
-          <button className="clear" type="button" aria-label="Clear" onClick={() => { setQuery(""); onChange(null); setOpen(true); input.current?.focus(); }}>
+          <button className="clear" type="button" aria-label={t("Clear")} onClick={() => { setQuery(""); onChange(null); setOpen(true); input.current?.focus(); }}>
             <Icon name="close" />
           </button>
         )}
@@ -114,7 +117,7 @@ export default function PlaceInput({ value, onChange, placeholder, kind = "from"
               {it.special === "locate" ? (
                 <>
                   <span className="pi gold"><Icon name="locate" /></span>
-                  <div className="grow"><div className="bold">Use current location</div><div className="tiny muted">Pick up where you are now</div></div>
+                  <div className="grow"><div className="bold">{t("Use current location")}</div><div className="tiny muted">{t("Pick up where you are now")}</div></div>
                 </>
               ) : (
                 <>
@@ -127,12 +130,12 @@ export default function PlaceInput({ value, onChange, placeholder, kind = "from"
               )}
             </div>
           ))}
-          {searching && remote.loading && <div className="tiny muted row" style={{ padding: "10px 12px", gap: 8 }}><span className="spinner sm" />Searching Dhaka…</div>}
-          {searching && !remote.loading && remote.failed && <div className="tiny muted" style={{ padding: "10px 12px" }}>Address search is unavailable right now. Pick a popular place instead.</div>}
+          {searching && remote.loading && <div className="tiny muted row" style={{ padding: "10px 12px", gap: 8 }}><span className="spinner sm" />{t("Searching Dhaka…")}</div>}
+          {searching && !remote.loading && remote.failed && <div className="tiny muted" style={{ padding: "10px 12px" }}>{t("Address search is unavailable right now. Pick a popular place instead.")}</div>}
           {searching && !remote.loading && !remote.failed && remote.q === typed && items.length === 0 && (
-            <div className="small muted" style={{ padding: 12 }}>No places found in Dhaka for “{typed}”.</div>
+            <div className="small muted" style={{ padding: 12 }}>{t("No places found in Dhaka for “{q}”.", { q: typed })}</div>
           )}
-          {!searching && <div className="tiny muted" style={{ padding: "8px 12px" }}>Type any address, landmark or area in Dhaka</div>}
+          {!searching && <div className="tiny muted" style={{ padding: "8px 12px" }}>{t("Type any address, landmark or area in Dhaka")}</div>}
         </div>
       )}
     </div>

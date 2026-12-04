@@ -70,6 +70,7 @@ function applyUpdate(doc, update) {
   for (const [k, v] of Object.entries(update.$set || {})) doc[k] = v;
   for (const k of Object.keys(update.$unset || {})) delete doc[k];
   for (const [k, v] of Object.entries(update.$inc || {})) doc[k] = (doc[k] || 0) + v;
+  for (const [k, v] of Object.entries(update.$push || {})) doc[k] = [...(doc[k] || []), v];
 }
 
 class Cursor {
@@ -113,6 +114,11 @@ function createMemoryDb() {
         const list = rows.filter((r) => matches(r, q));
         list.forEach((d) => applyUpdate(d, clone(serialise(update))));
         return { matchedCount: list.length, modifiedCount: list.length };
+      },
+      async deleteMany(q) {
+        let n = 0;
+        for (let i = rows.length - 1; i >= 0; i--) if (matches(rows[i], q)) { rows.splice(i, 1); n++; }
+        return { deletedCount: n };
       },
       async deleteOne(q) {
         const i = rows.findIndex((r) => matches(r, q));

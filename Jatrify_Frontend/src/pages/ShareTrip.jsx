@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { carState, routePath, tripPoints } from "../lib/trip";
 import usePoll from "../hooks/usePoll";
 import useTitle from "../hooks/useTitle";
+import { t } from "../lib/i18n";
 
 const HEAD = {
   scheduled: ["gold", "Scheduled ride"],
@@ -44,8 +45,8 @@ export default function ShareTrip() {
         {error ? (
           <div className="stack center" style={{ maxWidth: 360 }}>
             <Icon name="alert" size={36} style={{ color: "var(--amber)", margin: "0 auto" }} />
-            <h2>Trip not found</h2><p className="muted">{error}</p>
-            <Link className="btn btn-gold" to="/">Go to Jatrify</Link>
+            <h2>{t("Trip not found")}</h2><p className="muted">{error}</p>
+            <Link className="btn btn-gold" to="/">{t("Go to Jatrify")}</Link>
           </div>
         ) : <Spinner lg />}
       </div>
@@ -57,7 +58,7 @@ export default function ShareTrip() {
     <div className="ride-page share-page">
       <aside className="ride-side">
         <div className="stack sm">
-          <span className="eyebrow">Shared trip</span>
+          <span className="eyebrow">{t("Shared trip")}</span>
           <h1 style={{ fontSize: 26 }}>{trip.riderName}'s ride to {trip.dropoff.name}</h1>
           <span className={`badge ${tone}`} style={{ alignSelf: "flex-start" }}><span className="dot" />{title}</span>
         </div>
@@ -74,15 +75,15 @@ export default function ShareTrip() {
               <div><div className="bold">{trip.driverName}</div><div className="tiny muted">{trip.vehicle.color} {trip.vehicle.model} · {trip.typeName}</div></div>
               <span className="plate">{trip.vehicle.plate}</span>
             </div>
-            {st.live && <div className="tiny row live-note"><span className="live-dot" />Live location</div>}
+            {st.live && <div className="tiny row live-note"><span className="live-dot" />{t("Live location")}</div>}
           </div>
         )}
         <div className="panel"><RouteMini pickup={trip.pickup.name} dropoff={trip.dropoff.name} stops={(trip.stops || []).map((s) => s.name)} /></div>
         <div className="panel small text-2 row" style={{ gap: 10, alignItems: "flex-start" }}>
           <Icon name="shield" size={18} style={{ color: "var(--gold)", flexShrink: 0, marginTop: 2 }} />
-          <span>If you think {trip.riderName} is in danger, call <a className="link" href="tel:999">999</a> (Bangladesh emergency).</span>
+          <span>{t("If you think {name} is in danger, call 999 (Bangladesh emergency).", { name: trip.riderName })} <a className="link" href="tel:999">{t("Call 999")}</a></span>
         </div>
-        <p className="tiny muted" style={{ marginTop: "auto" }}>This page updates by itself. Shared from <Link className="link" to="/">Jatrify</Link>.</p>
+        <p className="tiny muted" style={{ marginTop: "auto" }}>{t("This page updates by itself. Shared from")} <Link className="link" to="/">Jatrify</Link>.</p>
       </aside>
       <div className="ride-map">
         <MapView points={map.points} path={map.path} progress={st.progress} approach={trip.status === "accepted"} padding={100} />

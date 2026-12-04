@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import Icon from "../components/Icons";
 import VehicleArt from "../components/VehicleArt";
 import MapView from "../components/MapView";
 import PlaceInput from "../components/PlaceInput";
 import { ChatButton, SafetyButton, ShareButton } from "../components/TripTools";
-import { Avatar, FormError, Modal, RouteMini, Spinner, Stars, useToast } from "../components/ui";
+import { Avatar, Confirm, FormError, Modal, RouteMini, Spinner, Stars, useToast } from "../components/ui";
 import { rideTypes } from "../lib/pricing";
-import { decodePlace, encodePlace, samePlace } from "../lib/geo";
+import { DHAKA, decodePlace, describePoint, encodePlace, inDhaka, samePlace } from "../lib/geo";
 import { carState, routePath, tripPoints } from "../lib/trip";
-import { minutesSince, plural, taka } from "../lib/format";
+import { locale, minutesSince, plural, taka } from "../lib/format";
+import { num, t } from "../lib/i18n";
 import { api, enc } from "../lib/api";
 import { useAuth } from "../auth/AuthProvider";
 import usePoll from "../hooks/usePoll";
@@ -19,34 +20,42 @@ function useTick(ms, on) {
   const [, setT] = useState(0);
   useEffect(() => {
     if (!on) return undefined;
-    const id = setInterval(() => setT((t) => t + 1), ms);
+    const id = setInterval(() => setT((x) => x + 1), ms);
     return () => clearInterval(id);
   }, [ms, on]);
 }
 
 const pad = (n) => String(n).padStart(2, "0");
 const toLocalInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-export const whenLabel = (iso) => new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+export const whenLabel = (iso) => new Date(iso).toLocaleString(locale(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 function defaultSchedule() {
   const d = new Date(Date.now() + 45 * 60000);
   d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
   return toLocalInput(d);
 }
+// Same rules as the server: 5 free minutes, then ৳3 a minute up to ৳60
+const FREE_WAIT = 5;
+const waitFeeSoFar = (arrivedAt) => Math.max(0, Math.min(60, (Math.floor(minutesSince(arrivedAt)) - FREE_WAIT) * 3));
+const mmss = (secs) => `${num(Math.floor(secs / 60))}:${num(pad(Math.floor(secs % 60)))}`;
 
 // ---------------------------------------------------------------------------
-// Fare breakdown (used on the receipt and in trip history)
+// Fare breakdown (receipt and trip history)
 // ---------------------------------------------------------------------------
 export function FareBreakdown({ ride, showTip = true }) {
   const base = ride.baseFare ?? ride.gross ?? ride.fare;
   const surgeAmt = ride.surge > 1 ? Math.round(base * ride.surge) - base : 0;
   return (
     <div className="card tight">
-      <div className="receipt-row"><span>{ride.typeName} · {ride.km} km</span><span>{taka(base)}</span></div>
-      {surgeAmt > 0 && <div className="receipt-row"><span>Busy-time price ({ride.surge}×)</span><span>+{taka(surgeAmt)}</span></div>}
+      <div className="receipt-row"><span>{ride.typeName} · {num(ride.km)} {t("km")}</span><span>{taka(base)}</span></div>
+      {surgeAmt > 0 && <div className="receipt-row"><span>{t("Busy-time price ({x}×)", { x: ride.surge })}</span><span>+{taka(surgeAmt)}</span></div>}
       {ride.stopFee > 0 && <div className="receipt-row"><span>{plural(ride.stops.length, "extra stop")}</span><span>+{taka(ride.stopFee)}</span></div>}
-      {ride.discount > 0 && <div className="receipt-row" style={{ color: "var(--green)" }}><span>Promo {ride.promoCode}</span><span>−{taka(ride.discount)}</span></div>}
-      <div className="receipt-row total"><span>Total</span><span>{taka(ride.fare)}</span></div>
-      {showTip && ride.tip > 0 && <div className="receipt-row"><span>Tip for {ride.driverName?.split(" ")[0]}</span><span>{taka(ride.tip)}</span></div>}
+      {ride.waitFee > 0 && <div className="receipt-row"><span>{t("Waiting time")}</span><span>+{taka(ride.waitFee)}</span></div>}
+      {ride.previousFee > 0 && <div className="receipt-row"><span>{t("Fee from a previous trip")}</span><span>+{taka(ride.previousFee)}</span></div>}
+      {ride.discount > 0 && <div className="receipt-row" style={{ color: "var(--green)" }}><span>{t("Promo")} {ride.promoCode}</span><span>−{taka(ride.discount)}</span></div>}
+      {ride.creditUsed > 0 && <div className="receipt-row" style={{ color: "var(--green)" }}><span>{t("Jatrify credit")}</span><span>−{taka(ride.creditUsed)}</span></div>}
+      <div className="receipt-row total"><span>{t("Total")}</span><span>{taka(ride.fare)}</span></div>
+      {ride.riderShare != null && <div className="receipt-row"><span>{t("Your share (split)")}</span><span>{taka(ride.riderShare)}</span></div>}
+      {showTip && ride.tip > 0 && <div className="receipt-row"><span>{t("Tip for {name}", { name: ride.driverName?.split(" ")[0] })}</span><span>{taka(ride.tip)}</span></div>}
     </div>
   );
 }
@@ -66,29 +75,55 @@ function SavePlace({ place, onClose }) {
     try {
       const rest = (profile.savedPlaces || []).filter((p) => p.label.toLowerCase() !== label.trim().toLowerCase());
       await updateSavedPlaces([...rest, { ...place, label: label.trim() }]);
-      toast.success(`Saved as ${label.trim()}`, "It'll show first when you search."); onClose();
+      toast.success(t("Saved as {name}", { name: label.trim() }), t("It'll show first when you search.")); onClose();
     } catch (err) { setError(err.message); }
     setBusy(false);
   };
   if (!user) return null;
   return (
-    <Modal title="Save this place" onClose={onClose} width={420}>
+    <Modal title={t("Save this place")} onClose={onClose} width={420}>
       <form className="stack" onSubmit={save}>
         <div className="panel small"><b>{place.name}</b><div className="tiny muted">{place.area}</div></div>
-        <div className="chips">{["Home", "Work", "Gym", "University"].map((l) => <button type="button" key={l} className={`chip ${label === l ? "active" : ""}`} onClick={() => setLabel(l)}>{l}</button>)}</div>
-        <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name, e.g. Mum's house" maxLength={24} required aria-label="Place name" />
+        <div className="chips">{["Home", "Work", "Gym", "University"].map((l) => <button type="button" key={l} className={`chip ${label === l ? "active" : ""}`} onClick={() => setLabel(l)}>{t(l)}</button>)}</div>
+        <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder={t("Name, e.g. Mum's house")} maxLength={24} required aria-label={t("Place name")} />
         <FormError error={error} />
-        <button className="btn btn-gold btn-lg" disabled={busy || !label.trim()}>{busy ? <Spinner /> : "Save place"}</button>
+        <button className="btn btn-gold btn-lg" disabled={busy || !label.trim()}>{busy ? <Spinner /> : t("Save place")}</button>
       </form>
     </Modal>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Planning: places, stops, time, ride type, payment, promo
+// "Set on map": move the map under the pin, then confirm
 // ---------------------------------------------------------------------------
-function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote, onBooked }) {
-  const { user, profile } = useAuth();
+function PickPanel({ pick, onConfirm, onCancel }) {
+  const label = pick.target === "pickup" ? t("Set your pickup spot") : pick.target === "dropoff" ? t("Set your destination") : t("Set stop {n}", { n: pick.target + 1 });
+  return (
+    <div className="stack lg fade-in">
+      <div>
+        <h1 style={{ fontSize: 28 }}>{label}</h1>
+        <p className="muted">{t("Drag the map so the pin sits exactly where you want. Zoom in for a precise spot.")}</p>
+      </div>
+      <div className="panel row" style={{ gap: 12, minHeight: 64 }}>
+        <Icon name="pin" size={20} style={{ color: "var(--gold)", flexShrink: 0 }} />
+        {pick.loading ? <span className="row small muted" style={{ gap: 8 }}><span className="spinner sm" />{t("Finding the address…")}</span> : pick.place ? (
+          <div style={{ minWidth: 0 }}><div className="bold ellipsis">{pick.place.name}</div><div className="tiny muted ellipsis">{pick.place.area}</div></div>
+        ) : <span className="small muted">{t("Move the map to choose a spot")}</span>}
+      </div>
+      {pick.outside && <FormError error={t("That spot is outside Dhaka. Move the pin inside the city.")} />}
+      <div className="row">
+        <button className="btn btn-gold btn-lg grow" disabled={!pick.place || pick.loading || pick.outside} onClick={onConfirm}>{t("Confirm this spot")}</button>
+        <button className="btn btn-ghost btn-lg" onClick={onCancel}>{t("Cancel")}</button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Planning: places, stops, time, ride type, payment, promo, credit
+// ---------------------------------------------------------------------------
+function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote, onBooked, recent, onPick }) {
+  const { user, profile, emailVerified, refreshProfile } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   const [type, setType] = useState("go");
@@ -97,6 +132,7 @@ function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote
   const [promoCode, setPromoCode] = useState("");
   const [promo, setPromo] = useState(null);
   const [promoError, setPromoError] = useState("");
+  const [useCredit, setUseCredit] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(null);
@@ -128,6 +164,13 @@ function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote
     catch (err) { setPromoError(err.message); }
   };
 
+  const credit = profile?.credit || 0;
+  const owed = profile?.owedFee || 0;
+  const afterPromo = selected ? selected.fare - (promo?.discount || 0) : 0;
+  const creditApplied = useCredit ? Math.min(credit, afterPromo) : 0;
+  const total = afterPromo - creditApplied + owed;
+  const blocked = user && profile && (profile.suspended || !emailVerified);
+
   const request = async () => {
     const next = `/ride?from=${enc(encodePlace(pickup))}&to=${enc(encodePlace(dropoff))}`;
     if (!user) { navigate(`/login?next=${enc(next)}`); return; }
@@ -135,63 +178,65 @@ function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote
     setBusy(true); setError("");
     try {
       const ride = await api("/rides", { method: "POST", body: {
-        riderEmail: user.email, pickup, dropoff, stops, type, paymentMethod: pay,
+        riderEmail: user.email, pickup, dropoff, stops, type, paymentMethod: pay, useCredit: creditApplied > 0,
         promoCode: promo?.code, expectedFare: selected.fare, scheduledFor: when ? new Date(when).toISOString() : undefined,
       } });
-      if (ride.status === "scheduled") toast.success("Ride scheduled", whenLabel(ride.scheduledFor));
-      else toast.success("Ride requested", "We're finding you a driver.");
+      if (ride.status === "scheduled") toast.success(t("Ride scheduled"), whenLabel(ride.scheduledFor));
+      else toast.success(t("Ride requested"), t("We're finding you a driver."));
+      refreshProfile().catch(() => {});
       onBooked(ride);
     } catch (err) {
-      if (err.code === "price_changed") { toast.info("Prices just changed", "Check the new fare, then request again."); refreshQuote(); }
+      if (err.code === "price_changed") { toast.info(t("Prices just changed"), t("Check the new fare, then request again.")); refreshQuote(); }
       else setError(err.message);
     }
     setBusy(false);
   };
 
-  const setStop = (i, p) => setTrip((t) => ({ ...t, stops: t.stops.map((s, j) => (j === i ? p : s)) }));
+  const setStop = (i, p) => setTrip((x) => ({ ...x, stops: x.stops.map((s, j) => (j === i ? p : s)) }));
   const isSaved = (p) => saved.some((s) => samePlace(s, p));
-  const total = selected ? selected.fare - (promo?.discount || 0) : 0;
 
   return (
     <>
       <div>
-        <h1>Where to?</h1>
-        <p className="muted" style={{ marginTop: 4 }}>Fixed prices across Dhaka. No bargaining.</p>
+        <h1>{t("Where to?")}</h1>
+        <p className="muted" style={{ marginTop: 4 }}>{t("Fixed prices across Dhaka. No bargaining.")}</p>
       </div>
       {upcoming > 0 && (
         <Link to="/dashboard/trips" className="panel row small" style={{ padding: "10px 14px" }}>
-          <Icon name="calendar" size={18} style={{ color: "var(--gold)" }} /><span className="grow">You have {plural(upcoming, "upcoming ride")}</span><Icon name="arrowRight" size={16} />
+          <Icon name="calendar" size={18} style={{ color: "var(--gold)" }} /><span className="grow">{t("You have {n} upcoming ride(s)", { n: upcoming })}</span><Icon name="arrowRight" size={16} />
         </Link>
       )}
 
       <div className="trip-inputs">
-        <PlaceInput kind="from" value={pickup} onChange={(p) => setTrip((t) => ({ ...t, pickup: p }))} placeholder="Pickup location" exclude={dropoff} saved={saved} locate />
+        <PlaceInput kind="from" value={pickup} onChange={(p) => setTrip((x) => ({ ...x, pickup: p }))} placeholder={t("Pickup location")} exclude={dropoff} saved={saved} recent={recent} locate />
         {stops.map((s, i) => (
-          <PlaceInput key={i} kind="stop" label={i + 1} value={s} onChange={(p) => setStop(i, p)} placeholder={`Stop ${i + 1}`} saved={saved}
-            onRemove={() => setTrip((t) => ({ ...t, stops: t.stops.filter((_, j) => j !== i) }))} />
+          <PlaceInput key={i} kind="stop" label={i + 1} value={s} onChange={(p) => setStop(i, p)} placeholder={t("Stop {n}", { n: i + 1 })} saved={saved} recent={recent}
+            onRemove={() => setTrip((x) => ({ ...x, stops: x.stops.filter((_, j) => j !== i) }))} />
         ))}
-        <PlaceInput kind="to" value={dropoff} onChange={(p) => setTrip((t) => ({ ...t, dropoff: p }))} placeholder="Where to?" exclude={pickup} saved={saved} />
+        <PlaceInput kind="to" value={dropoff} onChange={(p) => setTrip((x) => ({ ...x, dropoff: p }))} placeholder={t("Where to?")} exclude={pickup} saved={saved} recent={recent} />
       </div>
-      <div className="row between wrap" style={{ marginTop: -8 }}>
-        {stops.length < 2 ? (
-          <button type="button" className="link-btn" onClick={() => setTrip((t) => ({ ...t, stops: [...t.stops, null] }))}><Icon name="plus" size={16} />Add a stop</button>
-        ) : <span className="tiny muted">Up to 2 stops</span>}
+      <div className="row between wrap" style={{ marginTop: -8, gap: 6 }}>
+        <div className="row wrap" style={{ gap: 14 }}>
+          <button type="button" className="link-btn" onClick={() => onPick("pickup")}><Icon name="crosshair" size={16} />{t("Pickup on map")}</button>
+          <button type="button" className="link-btn" onClick={() => onPick("dropoff")}><Icon name="crosshair" size={16} />{t("Destination on map")}</button>
+          {stops.length < 2 && <button type="button" className="link-btn" onClick={() => setTrip((x) => ({ ...x, stops: [...x.stops, null] }))}><Icon name="plus" size={16} />{t("Add a stop")}</button>}
+        </div>
         {user && profile && dropoff && !isSaved(dropoff) && (
-          <button type="button" className="link-btn" onClick={() => setSaving(dropoff)}><Icon name="star" size={15} />Save destination</button>
+          <button type="button" className="link-btn" onClick={() => setSaving(dropoff)}><Icon name="star" size={15} />{t("Save destination")}</button>
         )}
       </div>
 
       <div className="stack sm">
         <div className="seg" role="tablist">
-          <button type="button" className={!when ? "on" : ""} onClick={() => setWhen(null)}><Icon name="bolt" size={16} />Now</button>
-          <button type="button" className={when ? "on" : ""} onClick={() => setWhen(when || defaultSchedule())}><Icon name="calendar" size={16} />Schedule</button>
+          <button type="button" className={!when ? "on" : ""} onClick={() => setWhen(null)}><Icon name="bolt" size={16} />{t("Now")}</button>
+          <button type="button" className={when ? "on" : ""} onClick={() => setWhen(when || defaultSchedule())}><Icon name="calendar" size={16} />{t("Schedule")}</button>
         </div>
         {when && (
           <div className="field">
-            <input className="input" type="datetime-local" value={when} aria-label="Pickup time"
+            <input className="input" type="datetime-local" value={when} aria-label={t("Pickup time")}
               min={toLocalInput(new Date(Date.now() + 20 * 60000))} max={toLocalInput(new Date(Date.now() + 7 * 864e5))}
               onChange={(e) => setWhen(e.target.value)} />
-            <span className="tiny muted">We'll look for a driver 10 minutes before. Cancel free until then.</span>
+            <span className="tiny muted">{t("We'll look for a driver 10 minutes before. Cancel free until then.")}</span>
           </div>
         )}
       </div>
@@ -200,8 +245,8 @@ function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote
       {!options && !quoteState.error && (
         quoteState.loading ? <div className="stack sm">{[0, 1, 2].map((i) => <div key={i} className="skeleton" style={{ height: 66 }} />)}</div> : (
           <div className="panel stack sm">
-            <div className="row"><Icon name="info" size={18} style={{ color: "var(--gold)" }} /><b>Choose where you're going</b></div>
-            <p className="small muted">Search any address, landmark or area in Dhaka. Prices are fixed before you ride.</p>
+            <div className="row"><Icon name="info" size={18} style={{ color: "var(--gold)" }} /><b>{t("Choose where you're going")}</b></div>
+            <p className="small muted">{t("Search any address, landmark or area in Dhaka, or set it on the map. Prices are fixed before you ride.")}</p>
           </div>
         )
       )}
@@ -209,21 +254,21 @@ function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote
       {options && (
         <>
           <div className="row between">
-            <b>Choose a ride</b>
-            <span className="small muted">{quote.km} km{quote.route.source === "road" ? " by road" : ""}{stops.length ? ` · ${plural(stops.length, "stop")}` : ""}</span>
+            <b>{t("Choose a ride")}</b>
+            <span className="small muted">{num(quote.km)} {t("km")}{quote.route.source === "road" ? ` ${t("by road")}` : ""}{stops.length ? ` · ${plural(stops.length, "stop")}` : ""}</span>
           </div>
           <div className={`stack sm ${quoteState.loading ? "dim" : ""}`}>
             {options.map((o) => {
-              const t = rideTypes.find((r) => r.id === o.type);
+              const rt = rideTypes.find((r) => r.id === o.type);
               const none = o.available === 0;
               return (
                 <button key={o.type} type="button" className={`option ${type === o.type ? "selected" : ""} ${none ? "unavailable" : ""}`} onClick={() => setType(o.type)}>
                   <div className="art"><VehicleArt type={o.type} /></div>
                   <div className="grow">
-                    <div className="row" style={{ gap: 8 }}><b>{t.short}</b><span className="tiny muted row" style={{ gap: 3 }}><Icon name="user" size={12} />{o.seats}</span>
-                      {o.surge > 1 && <span className="surge"><Icon name="bolt" size={11} />{o.surge}×</span>}</div>
+                    <div className="row" style={{ gap: 8 }}><b>{t(rt.short)}</b><span className="tiny muted row" style={{ gap: 3 }}><Icon name="user" size={12} />{num(o.seats)}</span>
+                      {o.surge > 1 && <span className="surge"><Icon name="bolt" size={11} />{num(o.surge)}×</span>}</div>
                     <div className="tiny muted">
-                      {o.minutes} min trip · {o.available == null ? t.blurb : none ? "No drivers nearby right now" : `${o.available} driver${o.available > 1 ? "s" : ""} nearby`}
+                      {t("{n} min trip", { n: o.minutes })} · {o.available == null ? t(rt.blurb) : none ? t("No drivers nearby right now") : t("{n} nearby", { n: o.available })}
                     </div>
                   </div>
                   <div className="price">{taka(o.fare)}</div>
@@ -234,47 +279,65 @@ function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote
           {selected?.surge > 1 && (
             <div className="panel tiny text-2 row" style={{ gap: 8, padding: "10px 12px" }}>
               <Icon name="bolt" size={16} style={{ color: "var(--amber)", flexShrink: 0 }} />
-              <span><b>{selected.surgeReason}.</b> {selected.name} fares are {selected.surge}× right now to bring more drivers out. The price you see is the price you pay.</span>
+              <span><b>{t(selected.surgeReason)}.</b> {t("{name} fares are {x}× right now to bring more drivers out. The price you see is the price you pay.", { name: selected.name, x: selected.surge })}</span>
             </div>
           )}
 
           <div className="stack sm">
-            <b>Payment</b>
+            <b>{t("Payment")}</b>
             <div className="pay-toggle">
               <button type="button" className={`pay-opt ${pay === "cash" ? "selected" : ""}`} onClick={() => setPay("cash")}>
-                <span className="logo" style={{ background: "#1f3d2b", color: "#34d399" }}><Icon name="cash" size={18} /></span>Cash
+                <span className="logo" style={{ background: "#1f3d2b", color: "#34d399" }}><Icon name="cash" size={18} /></span>{t("Cash")}
               </button>
               <button type="button" className={`pay-opt ${pay === "bkash" ? "selected" : ""}`} onClick={() => setPay("bkash")}>
                 <span className="logo" style={{ background: "#e2136e", color: "#fff" }}>b</span>bKash
               </button>
             </div>
+            {pay === "bkash" && <span className="tiny muted">{t("With bKash you can split the fare with friends during the trip.")}</span>}
           </div>
+
+          {credit > 0 && (
+            <label className="credit-toggle">
+              <input type="checkbox" checked={useCredit} onChange={(e) => setUseCredit(e.target.checked)} />
+              <Icon name="gift" size={18} />
+              <span className="grow">{t("Use my Jatrify credit")} <span className="tiny muted">({taka(credit)})</span></span>
+              {creditApplied > 0 && <b style={{ color: "var(--green)" }}>−{taka(creditApplied)}</b>}
+            </label>
+          )}
 
           {promo ? (
             <div className="promo-applied">
               <Icon name="tag" size={18} />
               <div className="grow"><b>{promo.code}</b> <span className="tiny muted">· {promo.description}</span></div>
               <b style={{ color: "var(--green)" }}>−{taka(promo.discount)}</b>
-              <button type="button" className="icon-btn sm" aria-label="Remove promo" onClick={() => { setPromo(null); setPromoCode(""); }}><Icon name="close" size={16} /></button>
+              <button type="button" className="icon-btn sm" aria-label={t("Remove promo")} onClick={() => { setPromo(null); setPromoCode(""); }}><Icon name="close" size={16} /></button>
             </div>
           ) : promoOpen ? (
             <form className="stack sm" onSubmit={applyPromo}>
               <div className="row">
-                <input className="input mono grow" value={promoCode} onChange={(e) => setPromoCode(e.target.value.toUpperCase())} placeholder="PROMO CODE" maxLength={16} aria-label="Promo code" autoFocus />
-                <button className="btn btn-outline" disabled={!promoCode.trim()}>Apply</button>
+                <input className="input mono grow" value={promoCode} onChange={(e) => setPromoCode(e.target.value.toUpperCase())} placeholder={t("PROMO CODE")} maxLength={16} aria-label={t("Promo code")} autoFocus />
+                <button className="btn btn-outline" disabled={!promoCode.trim()}>{t("Apply")}</button>
               </div>
               <FormError error={promoError} />
             </form>
           ) : (
-            <button type="button" className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setPromoOpen(true)}><Icon name="tag" size={16} />Add a promo code</button>
+            <button type="button" className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setPromoOpen(true)}><Icon name="tag" size={16} />{t("Add a promo code")}</button>
+          )}
+
+          {owed > 0 && (
+            <div className="panel tiny text-2 row" style={{ gap: 8, padding: "10px 12px", borderColor: "rgba(251,191,36,.35)" }}>
+              <Icon name="info" size={16} style={{ color: "var(--amber)", flexShrink: 0 }} />
+              <span>{t("A {fee} fee from a previous cancelled trip is added to this fare.", { fee: taka(owed) })}</span>
+            </div>
           )}
 
           <div className="ride-cta stack sm">
             <FormError error={error} />
-            <button className="btn btn-gold btn-lg btn-block" onClick={request} disabled={busy || !selected || quoteState.loading}>
-              {busy ? <Spinner /> : <>{when ? "Schedule" : "Request"} {selected?.name} · {promo && <s className="was">{taka(selected.fare)}</s>}{selected && taka(total)}</>}
+            {blocked && <p className="tiny center" style={{ color: "var(--amber)" }}>{profile.suspended ? t("Your account is suspended, so you can't book rides.") : t("Verify your email to book. Check the banner at the top.")}</p>}
+            <button className="btn btn-gold btn-lg btn-block" onClick={request} disabled={busy || !selected || quoteState.loading || blocked}>
+              {busy ? <Spinner /> : <>{when ? t("Schedule") : t("Request")} {selected?.name} · {total !== selected?.fare && <s className="was">{taka(selected.fare)}</s>}{selected && taka(total)}</>}
             </button>
-            {!user && <p className="tiny muted center">You'll be asked to log in before the ride is booked.</p>}
+            {!user && <p className="tiny muted center">{t("You'll be asked to log in before the ride is booked.")}</p>}
           </div>
         </>
       )}
@@ -284,7 +347,7 @@ function Planner({ trip, setTrip, when, setWhen, quote, quoteState, refreshQuote
 }
 
 // ---------------------------------------------------------------------------
-// Tracking: finding a driver → driver on the way → on trip → pay → rate
+// Tracking: finding a driver → on the way → arrived → on trip → pay → rate
 // ---------------------------------------------------------------------------
 function DriverInfo({ ride, live }) {
   const [stats, setStats] = useState(null);
@@ -297,10 +360,10 @@ function DriverInfo({ ride, live }) {
           <div className="bold" style={{ fontSize: 17 }}>{ride.driverName}</div>
           <div className="small muted row" style={{ gap: 6 }}>
             <Icon name="star" fill="currentColor" size={14} style={{ color: "var(--gold)" }} />
-            {stats?.rating ? `${stats.rating} · ${plural(stats.trips, "trip")}` : "New driver"}
+            {stats?.rating ? `${num(stats.rating)} · ${plural(stats.trips, "trip")}` : t("New driver")}
           </div>
         </div>
-        {ride.driverPhone && <a className="icon-btn" href={`tel:${ride.driverPhone}`} aria-label="Call driver"><Icon name="phone" /></a>}
+        {ride.driverPhone && <a className="icon-btn" href={`tel:${ride.driverPhone}`} aria-label={t("Call driver")}><Icon name="phone" /></a>}
       </div>
       <div className="row between" style={{ background: "var(--surface-2)", borderRadius: 14, padding: "10px 12px" }}>
         <div>
@@ -309,14 +372,33 @@ function DriverInfo({ ride, live }) {
         </div>
         <span className="plate">{ride.vehicle?.plate}</span>
       </div>
-      {live && <div className="tiny row live-note"><span className="live-dot" />Live location from your driver's phone</div>}
+      {live && <div className="tiny row live-note"><span className="live-dot" />{t("Live location from your driver's phone")}</div>}
     </div>
   );
 }
 
-function Timeline({ status }) {
-  const steps = [["requested", "Request sent"], ["accepted", "Driver assigned"], ["ongoing", "On the trip"], ["completed", "Arrived"]];
-  const idx = steps.findIndex((s) => s[0] === status);
+function WaitTimer({ arrivedAt }) {
+  useTick(1000, true);
+  const secs = (Date.now() - new Date(arrivedAt).getTime()) / 1000;
+  const freeLeft = FREE_WAIT * 60 - secs;
+  const fee = waitFeeSoFar(arrivedAt);
+  return (
+    <div className={`wait-timer ${freeLeft <= 0 ? "late" : ""}`}>
+      <Icon name="timer" size={22} />
+      {freeLeft > 0 ? (
+        <div><b>{mmss(freeLeft)}</b> <span className="small">{t("of free waiting left")}</span></div>
+      ) : (
+        <div><b>{t("Waiting fee {fee} so far", { fee: taka(fee) })}</b><div className="tiny">{t("৳3 a minute after {n} free minutes, up to ৳60.", { n: FREE_WAIT })}</div></div>
+      )}
+    </div>
+  );
+}
+
+function Timeline({ ride }) {
+  const status = ride.status;
+  const steps = [["requested", t("Request sent")], ["accepted", t("Driver assigned")], ["arrived", t("Driver arrived")], ["ongoing", t("On the trip")], ["completed", t("Arrived")]];
+  const at = status === "accepted" && ride.arrivedAt ? "arrived" : status;
+  const idx = steps.findIndex((s) => s[0] === at);
   return (
     <div className="timeline">
       {steps.map(([k, label], i) => (
@@ -335,9 +417,52 @@ export function TripSummary({ ride }) {
       <RouteMini pickup={ride.pickup.name} dropoff={ride.dropoff.name} stops={(ride.stops || []).map((s) => s.name)} />
       <hr className="divider" />
       <div className="row between small">
-        <span className="muted">{ride.typeName} · {ride.km} km{ride.surge > 1 ? ` · ${ride.surge}×` : ""}</span>
-        <span className="bold">{ride.discount > 0 && <s className="was">{taka(ride.gross)}</s>}{taka(ride.fare)} · {ride.paymentMethod === "bkash" ? "bKash" : "Cash"}</span>
+        <span className="muted">{ride.typeName} · {num(ride.km)} {t("km")}{ride.surge > 1 ? ` · ${num(ride.surge)}×` : ""}</span>
+        <span className="bold">{ride.fare < ride.gross && <s className="was">{taka(ride.gross)}</s>}{taka(ride.fare)} · {ride.paymentMethod === "bkash" ? "bKash" : t("Cash")}</span>
       </div>
+    </div>
+  );
+}
+
+// Split the fare with other Jatrify users (bKash trips)
+const SPLIT_STATUS = { invited: ["amber", "Invited"], accepted: ["green", "Joined"], declined: ["gray", "Declined"], expired: ["gray", "No answer"] };
+function SplitPanel({ ride, setRide }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [friend, setFriend] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const split = ride.split || [];
+  const joined = split.filter((p) => p.status === "accepted").length;
+  const invite = async (e) => {
+    e.preventDefault(); setBusy(true); setError("");
+    try { setRide(await api(`/rides/${ride._id}/split`, { method: "POST", body: { riderEmail: user.email, inviteEmail: friend } })); setFriend(""); toast.success(t("Invite sent")); }
+    catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+  return (
+    <div className="card tight stack sm">
+      <div className="row between">
+        <b className="row" style={{ gap: 8 }}><Icon name="split" size={16} style={{ color: "var(--gold)" }} />{t("Split the fare")}</b>
+        {joined > 0 && <span className="tiny muted">{t("{n} people pay about {share} each", { n: joined + 1, share: taka(Math.round(ride.fare / (joined + 1))) })}</span>}
+      </div>
+      {split.map((p) => {
+        const [tone, label] = SPLIT_STATUS[p.status] || ["gray", p.status];
+        return <div key={p.email} className="row between small"><span>{p.name}</span><span className={`badge ${tone}`}>{t(label)}</span></div>;
+      })}
+      {split.filter((p) => p.status !== "declined").length < 3 && (open ? (
+        <form className="stack sm" onSubmit={invite}>
+          <div className="row">
+            <input className="input grow" type="email" value={friend} onChange={(e) => setFriend(e.target.value)} placeholder={t("Friend's Jatrify email")} aria-label={t("Friend's Jatrify email")} required />
+            <button className="btn btn-gold" disabled={busy}>{busy ? <Spinner /> : t("Invite")}</button>
+          </div>
+          <FormError error={error} />
+        </form>
+      ) : (
+        <button type="button" className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setOpen(true)}><Icon name="plus" size={16} />{t("Invite a friend to split")}</button>
+      ))}
+      <span className="tiny muted">{t("Friends who accept pay an equal share with bKash after the trip.")}</span>
     </div>
   );
 }
@@ -353,10 +478,12 @@ function PayAndRate({ ride, setRide, onDone }) {
   const [error, setError] = useState("");
   const [rated, setRated] = useState(!!ride.rating);
   const first = ride.driverName?.split(" ")[0];
+  const due = ride.riderShare != null ? ride.riderShare : ride.fare;
+  const sharers = (ride.split || []).filter((p) => p.status === "accepted");
 
   const pay = async (e) => {
     e.preventDefault(); setBusy(true); setError("");
-    try { setRide(await api(`/rides/${ride._id}/pay`, { method: "PATCH", body: { riderEmail: user.email, transactionId: txn } })); toast.success("Payment received", "Thanks for riding with Jatrify."); }
+    try { setRide(await api(`/rides/${ride._id}/pay`, { method: "PATCH", body: { riderEmail: user.email, transactionId: txn } })); toast.success(t("Payment received"), t("Thanks for riding with Jatrify.")); }
     catch (err) { setError(err.message); }
     setBusy(false);
   };
@@ -365,7 +492,7 @@ function PayAndRate({ ride, setRide, onDone }) {
     try {
       await api(`/rides/${ride._id}/rate`, { method: "PATCH", body: { riderEmail: user.email, rating, comment, tip } });
       setRated(true); setRide({ ...ride, rating, tip });
-      toast.success(tip ? `Thanks! ${first} will see your ${taka(tip)} tip.` : "Thanks for the feedback!");
+      toast.success(tip ? t("Thanks! {name} will see your {tip} tip.", { name: first, tip: taka(tip) }) : t("Thanks for the feedback!"));
     } catch (err) { setError(err.message); }
     setBusy(false);
   };
@@ -373,46 +500,53 @@ function PayAndRate({ ride, setRide, onDone }) {
   return (
     <div className="stack lg fade-in">
       <div className="stack sm">
-        <span className="badge green" style={{ alignSelf: "flex-start" }}><span className="dot" />You've arrived</span>
+        <span className="badge green" style={{ alignSelf: "flex-start" }}><span className="dot" />{t("You've arrived")}</span>
         <h1>{ride.dropoff.name}</h1>
-        <p className="small muted">Driven by {ride.driverName} · {ride.vehicle?.plate}</p>
+        <p className="small muted">{t("Driven by {name}", { name: ride.driverName })} · {ride.vehicle?.plate}</p>
       </div>
       <FareBreakdown ride={ride} />
+      {sharers.length > 0 && (
+        <div className="card tight stack sm">
+          <b className="small">{t("Split with")}</b>
+          {sharers.map((p) => <div key={p.email} className="row between small"><span>{p.name} · {taka(p.share)}</span><span className={`badge ${p.paid ? "green" : "amber"}`}>{p.paid ? t("Paid") : t("Not paid yet")}</span></div>)}
+        </div>
+      )}
 
       {!ride.paid ? (
         <form className="stack" onSubmit={pay}>
-          <b>Pay {taka(ride.fare)} with bKash</b>
+          <b>{t("Pay {amount} with bKash", { amount: taka(due) })}</b>
           <div className="panel small text-2">
-            Send <b>{taka(ride.fare)}</b> with bKash and enter the Transaction ID from the confirmation SMS.
-            <div className="tiny muted" style={{ marginTop: 6 }}>Demo project: no real money moves. Any 8–12 letters and numbers work, e.g. 9A7B6C5D4E.</div>
+            {t("Send {amount} with bKash and enter the Transaction ID from the confirmation SMS.", { amount: taka(due) })}
+            <div className="tiny muted" style={{ marginTop: 6 }}>{t("Demo project: no real money moves. Any 8–12 letters and numbers work, e.g. 9A7B6C5D4E.")}</div>
           </div>
-          <input className="input mono" placeholder="Transaction ID" value={txn} onChange={(e) => setTxn(e.target.value.toUpperCase())} maxLength={12} />
+          <input className="input mono" placeholder={t("Transaction ID")} value={txn} onChange={(e) => setTxn(e.target.value.toUpperCase())} maxLength={12} aria-label={t("Transaction ID")} />
           <FormError error={error} />
-          <button className="btn btn-gold btn-lg" disabled={busy || txn.length < 8}>{busy ? <Spinner /> : "Confirm payment"}</button>
+          <button className="btn btn-gold btn-lg" disabled={busy || txn.length < 8}>{busy ? <Spinner /> : t("Confirm payment")}</button>
         </form>
       ) : !rated ? (
         <div className="stack">
-          <div className="row"><Icon name="checkCircle" style={{ color: "var(--green)" }} size={20} /><span>{ride.paymentMethod === "cash" ? "Paid in cash to your driver" : `Paid with bKash · ${ride.transactionId}`}</span></div>
-          <b style={{ marginTop: 6 }}>How was your ride with {first}?</b>
+          <div className="row"><Icon name="checkCircle" style={{ color: "var(--green)" }} size={20} /><span>{ride.paymentMethod === "cash" ? t("Paid in cash to your driver") : `${t("Paid with bKash")} · ${ride.transactionId}`}</span></div>
+          <b style={{ marginTop: 6 }}>{t("How was your ride with {name}?", { name: first })}</b>
           <Stars value={rating} onChange={setRating} />
-          <textarea className="textarea" placeholder="Anything to add? (optional)" value={comment} onChange={(e) => setComment(e.target.value)} maxLength={300} />
+          <textarea className="textarea" placeholder={t("Anything to add? (optional)")} value={comment} onChange={(e) => setComment(e.target.value)} maxLength={300} />
           <div className="stack sm">
-            <b className="small">Add a tip for {first}?</b>
+            <b className="small">{t("Add a tip for {name}?", { name: first })}</b>
             <div className="chips">
-              {[0, 20, 50, 100].map((t) => <button key={t} type="button" className={`chip ${tip === t ? "active" : ""}`} onClick={() => setTip(t)}>{t ? taka(t) : "No tip"}</button>)}
+              {[0, 20, 50, 100].map((x) => <button key={x} type="button" className={`chip ${tip === x ? "active" : ""}`} onClick={() => setTip(x)}>{x ? taka(x) : t("No tip")}</button>)}
             </div>
-            {tip > 0 && <span className="tiny muted">100% goes to {first}. Hand it over in cash or send it by bKash.</span>}
+            {tip > 0 && <span className="tiny muted">{t("100% goes to {name}. Hand it over in cash or send it by bKash.", { name: first })}</span>}
           </div>
           <FormError error={error} />
           <div className="row">
-            <button className="btn btn-gold btn-lg grow" onClick={rate} disabled={busy}>{busy ? <Spinner /> : "Submit rating"}</button>
-            <button className="btn btn-ghost btn-lg" onClick={onDone}>Skip</button>
+            <button className="btn btn-gold btn-lg grow" onClick={rate} disabled={busy}>{busy ? <Spinner /> : t("Submit rating")}</button>
+            <button className="btn btn-ghost btn-lg" onClick={onDone}>{t("Skip")}</button>
           </div>
         </div>
       ) : (
         <div className="stack">
-          <div className="row"><Icon name="checkCircle" style={{ color: "var(--green)" }} size={20} /><span>All done. Thanks for riding with Jatrify!</span></div>
-          <button className="btn btn-gold btn-lg" onClick={onDone}>Book another ride</button>
+          <div className="row"><Icon name="checkCircle" style={{ color: "var(--green)" }} size={20} /><span>{t("All done. Thanks for riding with Jatrify!")}</span></div>
+          <button className="btn btn-gold btn-lg" onClick={onDone}>{t("Book another ride")}</button>
+          <Link className="link small center" to={`/dashboard/help?ride=${ride._id}`}>{t("Left something in the car or need help?")}</Link>
         </div>
       )}
     </div>
@@ -420,29 +554,30 @@ function PayAndRate({ ride, setRide, onDone }) {
 }
 
 function Tracker({ ride, setRide, onDone }) {
-  const { user } = useAuth();
+  const { user, refreshProfile } = useAuth();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
   const active = ["requested", "accepted", "ongoing"].includes(ride.status);
 
   usePoll(async () => {
     try {
       const fresh = await api(`/rides/${ride._id}`);
       if (fresh.status !== ride.status) {
-        if (fresh.status === "accepted") toast.success("Driver found!", `${fresh.driverName} is on the way.`);
-        if (fresh.status === "ongoing") toast.info("Trip started", `Heading to ${fresh.dropoff.name}.`);
-        if (fresh.status === "completed") toast.success("You've arrived", fresh.paid ? "Paid in cash to your driver." : "Please complete your bKash payment.");
-        if (fresh.status === "requested" && ride.status === "accepted") toast.info("Finding another driver", "Your driver couldn't make it.");
-        if (fresh.status === "cancelled" && fresh.cancelledBy === "system") toast.error("No driver found", fresh.cancelReason);
-      }
+        if (fresh.status === "accepted") toast.success(t("Driver found!"), t("{name} is on the way.", { name: fresh.driverName }));
+        if (fresh.status === "ongoing") toast.info(t("Trip started"), t("Heading to {place}.", { place: fresh.dropoff.name }));
+        if (fresh.status === "completed") toast.success(t("You've arrived"), fresh.paid ? t("Paid in cash to your driver.") : t("Please complete your bKash payment."));
+        if (fresh.status === "requested" && ride.status === "accepted") toast.info(t("Finding another driver"), t("Your driver couldn't make it."));
+        if (fresh.status === "cancelled" && fresh.cancelledBy !== "rider") { toast.error(fresh.cancelledBy === "system" ? t("No driver found") : t("Ride cancelled"), fresh.cancelReason); refreshProfile().catch(() => {}); }
+      } else if (fresh.arrivedAt && !ride.arrivedAt) toast.success(t("Your driver has arrived"), `${fresh.vehicle?.model} · ${fresh.vehicle?.plate}`);
       setRide(fresh);
     } catch { /* keep last known state */ }
-  }, 4000, active, [ride._id, ride.status]);
+  }, 4000, active, [ride._id, ride.status, !!ride.arrivedAt]);
 
   const cancel = async () => {
     setBusy(true);
-    try { setRide(await api(`/rides/${ride._id}/cancel`, { method: "PATCH", body: { email: user.email } })); toast.info("Ride cancelled"); }
-    catch (err) { toast.error("Couldn't cancel", err.message); }
+    try { setRide(await api(`/rides/${ride._id}/cancel`, { method: "PATCH", body: { email: user.email } })); toast.info(t("Ride cancelled")); refreshProfile().catch(() => {}); }
+    catch (err) { toast.error(t("Couldn't cancel"), err.message); }
     setBusy(false);
   };
 
@@ -451,39 +586,48 @@ function Tracker({ ride, setRide, onDone }) {
   if (ride.status === "cancelled") {
     return (
       <div className="stack lg fade-in">
-        <span className="badge red" style={{ alignSelf: "flex-start" }}><span className="dot" />Cancelled</span>
-        <h1>{ride.cancelledBy === "system" ? "No driver available" : "Ride cancelled"}</h1>
+        <span className="badge red" style={{ alignSelf: "flex-start" }}><span className="dot" />{t("Cancelled")}</span>
+        <h1>{ride.cancelledBy === "system" ? t("No driver available") : ride.cancelledBy === "driver" ? t("Your driver cancelled") : t("Ride cancelled")}</h1>
         {ride.cancelReason && <p className="muted">{ride.cancelReason}</p>}
         <TripSummary ride={ride} />
-        <button className="btn btn-gold btn-lg" onClick={onDone}>Book another ride</button>
+        <button className="btn btn-gold btn-lg" onClick={onDone}>{t("Book another ride")}</button>
       </div>
     );
   }
 
   const st = carState(ride);
   const waited = minutesSince(ride.requestedAt || ride.createdAt);
+  const arrived = ride.status === "accepted" && ride.arrivedAt;
 
   return (
     <div className="stack lg fade-in">
       {ride.status === "requested" && (
         <div className="searching">
           <div className="radar"><span /><span /><span /><div className="core"><Icon name="car" /></div></div>
-          <h1 style={{ fontSize: 26 }}>Finding your driver</h1>
-          <p className="muted small">Sending your request to nearby {ride.typeName} drivers…</p>
-          {waited > 2 && <p className="tiny" style={{ color: "var(--amber)" }}>Drivers are busy right now. Keep waiting or try another ride type.</p>}
+          <h1 style={{ fontSize: 26 }}>{t("Finding your driver")}</h1>
+          <p className="muted small">{t("Sending your request to nearby {type} drivers…", { type: ride.typeName })}</p>
+          {waited > 2 && <p className="tiny" style={{ color: "var(--amber)" }}>{t("Drivers are busy right now. Keep waiting or try another ride type.")}</p>}
         </div>
       )}
-      {ride.status === "accepted" && (
+      {ride.status === "accepted" && !arrived && (
         <div className="stack sm">
-          <span className="badge gold" style={{ alignSelf: "flex-start" }}><span className="dot" />Driver on the way</span>
-          <h1>Arriving in {st.eta} min</h1>
-          <p className="muted">Meet your driver at <b className="text-2">{ride.pickup.name}</b>.</p>
+          <span className="badge gold" style={{ alignSelf: "flex-start" }}><span className="dot" />{t("Driver on the way")}</span>
+          <h1>{t("Arriving in {n} min", { n: st.eta })}</h1>
+          <p className="muted">{t("Meet your driver at")} <b className="text-2">{ride.pickup.name}</b>.</p>
+        </div>
+      )}
+      {arrived && (
+        <div className="stack sm">
+          <span className="badge green" style={{ alignSelf: "flex-start" }}><span className="dot" />{t("Driver has arrived")}</span>
+          <h1>{t("Your driver is here")}</h1>
+          <p className="muted">{t("Look for the {color} {model}, number plate {plate}.", { color: ride.vehicle?.color || "", model: ride.vehicle?.model, plate: ride.vehicle?.plate })}</p>
+          <WaitTimer arrivedAt={ride.arrivedAt} />
         </div>
       )}
       {ride.status === "ongoing" && (
         <div className="stack sm">
-          <span className="badge green" style={{ alignSelf: "flex-start" }}><span className="dot" />On trip</span>
-          <h1>{st.eta} min to {ride.dropoff.name}</h1>
+          <span className="badge green" style={{ alignSelf: "flex-start" }}><span className="dot" />{t("On trip")}</span>
+          <h1>{t("{n} min to {place}", { n: st.eta, place: ride.dropoff.name })}</h1>
           <div className="progress"><div style={{ width: `${Math.round((st.progress || 0) * 100)}%` }} /></div>
         </div>
       )}
@@ -496,10 +640,19 @@ function Tracker({ ride, setRide, onDone }) {
           <SafetyButton ride={ride} me="rider" email={user.email} block />
         </div>
       )}
+      {["accepted", "ongoing"].includes(ride.status) && ride.paymentMethod === "bkash" && <SplitPanel ride={ride} setRide={setRide} />}
       <TripSummary ride={ride} />
-      <div className="card tight"><Timeline status={ride.status} /></div>
+      <div className="card tight"><Timeline ride={ride} /></div>
       {["requested", "accepted"].includes(ride.status) && (
-        <button className="btn btn-danger btn-block" onClick={cancel} disabled={busy}>{busy ? <Spinner /> : "Cancel ride"}</button>
+        <>
+          <button className="btn btn-danger btn-block" onClick={() => (ride.cancelFeeNow > 0 ? setConfirm(true) : cancel())} disabled={busy}>{busy ? <Spinner /> : t("Cancel ride")}</button>
+          {ride.status === "accepted" && !ride.cancelFeeNow && <p className="tiny muted center" style={{ marginTop: -8 }}>{t("Free to cancel for 3 minutes after a driver accepts.")}</p>}
+        </>
+      )}
+      {confirm && (
+        <Confirm danger title={t("Cancel and pay {fee}?", { fee: taka(ride.cancelFeeNow) })} confirmLabel={t("Cancel ride")} onClose={() => setConfirm(false)}
+          message={ride.arrivedAt ? t("Your driver is already waiting for you. A {fee} fee will be added to your next trip.", { fee: taka(ride.cancelFeeNow) }) : t("Your driver has been on the way for a while. A {fee} fee will be added to your next trip.", { fee: taka(ride.cancelFeeNow) })}
+          onConfirm={cancel} />
       )}
     </div>
   );
@@ -508,21 +661,34 @@ function Tracker({ ride, setRide, onDone }) {
 function ScheduledDone({ ride, onDone }) {
   return (
     <div className="stack lg fade-in">
-      <span className="badge gold" style={{ alignSelf: "flex-start" }}><Icon name="calendar" size={13} />Scheduled</span>
-      <h1>Booked for {whenLabel(ride.scheduledFor)}</h1>
-      <p className="muted">We'll start finding your driver 10 minutes before pickup. You can cancel for free until then from your trips.</p>
+      <span className="badge gold" style={{ alignSelf: "flex-start" }}><Icon name="calendar" size={13} />{t("Scheduled")}</span>
+      <h1>{t("Booked for {when}", { when: whenLabel(ride.scheduledFor) })}</h1>
+      <p className="muted">{t("We'll start finding your driver 10 minutes before pickup. You can cancel for free until then from your trips.")}</p>
       <TripSummary ride={ride} />
       <div className="row">
-        <button className="btn btn-gold btn-lg grow" onClick={onDone}>Done</button>
-        <Link className="btn btn-ghost btn-lg" to="/dashboard/trips">Upcoming rides</Link>
+        <button className="btn btn-gold btn-lg grow" onClick={onDone}>{t("Done")}</button>
+        <Link className="btn btn-ghost btn-lg" to="/dashboard/trips">{t("Upcoming rides")}</Link>
       </div>
     </div>
   );
 }
 
+// Last few places the rider went to, for quick picking
+function recentPlaces(rides) {
+  const out = [];
+  for (const r of rides) {
+    if (r.status !== "completed") continue;
+    for (const p of [r.dropoff, r.pickup]) {
+      if (p && !out.some((o) => samePlace(o, p) || o.name === p.name)) out.push({ ...p, label: p.name });
+      if (out.length >= 4) return out;
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 export default function Ride() {
-  useTitle("Book a ride");
+  useTitle(t("Book a ride"));
   const { user, profile, loading } = useAuth();
   const loc = useLocation();
   const navigate = useNavigate();
@@ -538,6 +704,9 @@ export default function Ride() {
   const [scheduled, setScheduled] = useState(null);
   const [checking, setChecking] = useState(true);
   const [nearby, setNearby] = useState([]);
+  const [recent, setRecent] = useState([]);
+  const [pick, setPick] = useState(null);
+  const geoTimer = useRef(null);
   const tracking = !!ride && ["accepted", "ongoing"].includes(ride.status);
   useTick(3000, tracking); // move the car between polls
 
@@ -545,6 +714,7 @@ export default function Ride() {
     if (loading) return;
     if (!user || !profile) { setChecking(false); return; }
     api(`/rides/active?rider=${enc(user.email)}`).then((r) => r && setRide(r)).catch(() => {}).finally(() => setChecking(false));
+    api(`/rides?rider=${enc(user.email)}`).then((l) => setRecent(recentPlaces(l))).catch(() => {});
   }, [user, profile, loading]);
 
   // Keep the URL shareable: /ride?from=…&to=…
@@ -563,12 +733,12 @@ export default function Ride() {
     if (!ready || ride) { setQuote(null); setQuoteState({ loading: false, error: "" }); return undefined; }
     let alive = true;
     setQuoteState({ loading: true, error: "" });
-    const t = setTimeout(() => {
+    const tm = setTimeout(() => {
       api("/quote", { method: "POST", body: { pickup: trip.pickup, dropoff: trip.dropoff, stops: trip.stops, scheduledFor: when ? new Date(when).toISOString() : undefined } })
         .then((q) => { if (alive) { setQuote(q); setQuoteState({ loading: false, error: "" }); } })
         .catch((err) => { if (alive) { setQuote(null); setQuoteState({ loading: false, error: err.message }); } });
     }, 250);
-    return () => { alive = false; clearTimeout(t); };
+    return () => { alive = false; clearTimeout(tm); };
   }, [ready, trip, when, ride, quoteKey]);
 
   // Cars around the pickup point
@@ -576,14 +746,37 @@ export default function Ride() {
     try { setNearby(await api(`/drivers/nearby?lat=${trip.pickup.lat}&lng=${trip.pickup.lng}`)); } catch { setNearby([]); }
   }, 15000, !ride && !!trip.pickup, [trip.pickup && trip.pickup.lat, trip.pickup && trip.pickup.lng]);
 
+  // "Set on map"
+  const startPick = (target) => {
+    const current = typeof target === "number" ? trip.stops[target] : trip[target];
+    const start = current || trip.pickup || trip.dropoff || DHAKA.center;
+    setPick({ target, start: { lat: start.lat, lng: start.lng }, place: current || null, loading: !current, outside: false });
+    if (!current) movePick(start);
+  };
+  const movePick = (c) => {
+    setPick((p) => p && { ...p, loading: true, outside: !inDhaka(c) });
+    clearTimeout(geoTimer.current);
+    geoTimer.current = setTimeout(async () => {
+      const place = await describePoint(Math.round(c.lat * 1e6) / 1e6, Math.round(c.lng * 1e6) / 1e6);
+      setPick((p) => p && { ...p, place, loading: false, outside: !inDhaka(c) });
+    }, 450);
+  };
+  const confirmPick = () => {
+    const { target, place } = pick;
+    if (typeof target === "number") setTrip((x) => ({ ...x, stops: x.stops.map((s, i) => (i === target ? place : s)) }));
+    else setTrip((x) => ({ ...x, [target]: place }));
+    setPick(null);
+  };
+
   const map = useMemo(() => {
+    if (pick) return { points: [], path: null, progress: null, approach: false, cars: nearby };
     if (ride) {
       const st = carState(ride);
-      return { points: tripPoints(ride, st.car), path: routePath(ride), progress: st.progress, approach: ride.status === "accepted", cars: [] };
+      return { points: tripPoints(ride, st.car), path: routePath(ride), progress: st.progress, approach: ride.status === "accepted" && !ride.arrivedAt, cars: [] };
     }
     return { points: tripPoints(trip), path: quote?.route?.coords || null, progress: null, approach: false, cars: trip.pickup ? nearby : [] };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trip, quote, nearby, ride, tracking && Math.floor(Date.now() / 3000)]);
+  }, [trip, quote, nearby, ride, pick && pick.target, tracking && Math.floor(Date.now() / 3000)]);
 
   const reset = () => { setRide(null); setScheduled(null); setTrip({ pickup: null, dropoff: null, stops: [] }); setWhen(null); };
 
@@ -593,18 +786,27 @@ export default function Ride() {
         {checking ? <div className="page-loading" style={{ minHeight: 200 }}><Spinner lg /></div>
           : scheduled ? <ScheduledDone ride={scheduled} onDone={reset} />
             : ride ? <Tracker ride={ride} setRide={setRide} onDone={reset} />
-              : <Planner trip={trip} setTrip={setTrip} when={when} setWhen={setWhen} quote={quote} quoteState={quoteState}
-                  refreshQuote={() => setQuoteKey((k) => k + 1)} onBooked={(r) => (r.status === "scheduled" ? setScheduled(r) : setRide(r))} />}
-        {!ride && !scheduled && !checking && user && profile && (
-          <Link to="/dashboard/trips" className="link small center" style={{ marginTop: "auto" }}>View your past trips</Link>
+              : (
+                <>
+                  {pick && <PickPanel pick={pick} onConfirm={confirmPick} onCancel={() => setPick(null)} />}
+                  {/* The planner stays mounted while picking so its choices aren't lost */}
+                  <div className="stack lg" style={pick ? { display: "none" } : undefined}>
+                    <Planner trip={trip} setTrip={setTrip} when={when} setWhen={setWhen} quote={quote} quoteState={quoteState} recent={recent} onPick={startPick}
+                      refreshQuote={() => setQuoteKey((k) => k + 1)} onBooked={(r) => (r.status === "scheduled" ? setScheduled(r) : setRide(r))} />
+                  </div>
+                </>
+              )}
+        {!ride && !scheduled && !checking && !pick && user && profile && (
+          <Link to="/dashboard/trips" className="link small center" style={{ marginTop: "auto" }}>{t("View your past trips")}</Link>
         )}
       </aside>
       <div className="ride-map">
-        <MapView points={map.points} path={map.path} route={!map.path && !!trip.pickup && !!trip.dropoff} progress={map.progress}
-          cars={map.cars} approach={map.approach} padding={110} />
-        {!ride && trip.pickup && nearby.length > 0 && !trip.dropoff && (
-          <div className="map-chip"><Icon name="car" size={16} />{plural(nearby.length, "driver")} near your pickup</div>
+        <MapView key={pick ? `pick-${pick.target}` : "trip"} points={map.points} path={map.path} route={!pick && !map.path && !!trip.pickup && !!trip.dropoff} progress={map.progress}
+          cars={map.cars} approach={map.approach} padding={110} interactive pick={pick ? { start: pick.start, onMove: movePick } : null} />
+        {!ride && !pick && trip.pickup && nearby.length > 0 && !trip.dropoff && (
+          <div className="map-chip"><Icon name="car" size={16} />{t("{n} drivers near your pickup", { n: nearby.length })}</div>
         )}
+        {pick && <div className="map-chip"><Icon name="crosshair" size={16} />{t("Drag the map to move the pin")}</div>}
       </div>
     </div>
   );

@@ -6,12 +6,13 @@ import { useAuth } from "../../auth/AuthProvider";
 import { api, enc } from "../../lib/api";
 import { roleLabel } from "../../lib/format";
 import usePoll from "../../hooks/usePoll";
+import { t } from "../../lib/i18n";
 
 const MENUS = {
-  rider: [["trips", "list", "My trips"], ["/ride", "car", "Book a ride"]],
-  driver: [["drive", "steering", "Drive"], ["vehicle", "car", "My vehicle"], ["earnings", "wallet", "Earnings"], ["trips", "list", "Trips I took"]],
-  owner: [["fleet", "fleet", "Fleet"], ["drivers", "users", "Drivers", "apps"], ["reports", "clipboard", "Vehicle reports"], ["fleet-trips", "chart", "Trips & earnings"]],
-  admin: [["admin", "grid", "Overview"], ["approvals", "shield", "Approvals", "vehicles"], ["safety", "siren", "Safety alerts", "incidents"], ["users", "users", "Users"], ["rides", "route", "All rides"], ["promos", "tag", "Promo codes"]],
+  rider: [["trips", "list", "My trips"], ["/ride", "car", "Book a ride"], ["help", "lifebuoy", "Help", "help"]],
+  driver: [["drive", "steering", "Drive"], ["vehicle", "car", "My vehicle"], ["earnings", "wallet", "Earnings"], ["trips", "list", "Trips I took"], ["help", "lifebuoy", "Help", "help"]],
+  owner: [["fleet", "fleet", "Fleet"], ["drivers", "users", "Drivers", "apps"], ["reports", "clipboard", "Vehicle reports"], ["fleet-trips", "chart", "Trips & earnings"], ["help", "lifebuoy", "Help", "help"]],
+  admin: [["admin", "grid", "Overview"], ["approvals", "shield", "Approvals", "vehicles"], ["safety", "siren", "Safety alerts", "incidents"], ["support", "lifebuoy", "Support", "tickets"], ["users", "users", "Users"], ["rides", "route", "All rides"], ["payouts", "wallet", "Payouts"], ["promos", "tag", "Promo codes"]],
 };
 export const HOME = { rider: "trips", driver: "drive", owner: "fleet", admin: "admin" };
 
@@ -20,19 +21,20 @@ function Sidebar() {
   const [counts, setCounts] = useState({});
   usePoll(async () => {
     try {
-      if (role === "owner") { const s = await api(`/stats/owner/${enc(user.email)}`); setCounts({ apps: s.pendingApplications }); }
-      if (role === "admin") { const s = await api(`/stats/admin?admin=${enc(user.email)}`); setCounts({ vehicles: s.pendingVehicles, incidents: s.openIncidents }); }
+      if (role === "owner") { const s = await api(`/stats/owner/${enc(user.email)}`); setCounts((c) => ({ ...c, apps: s.pendingApplications })); }
+      if (role === "admin") { const s = await api(`/stats/admin?admin=${enc(user.email)}`); setCounts({ vehicles: s.pendingVehicles, incidents: s.openIncidents, tickets: s.openTickets }); }
+      else { const l = await api(`/tickets?email=${enc(user.email)}`); setCounts((c) => ({ ...c, help: l.filter((x) => x.userUnread).length })); }
     } catch { /* counts are optional */ }
-  }, 15000, role === "owner" || role === "admin", [role]);
+  }, 20000, !!role && !!user, [role]);
 
-  const items = [...(MENUS[role] || []), ["profile", "settings", "Profile"]];
+  const items = [...(MENUS[role] || []), ["profile", "settings", "Profile"]].map(([a, b, label, c]) => [a, b, role === "admin" ? label : t(label), c]);
   return (
     <aside className="sidebar">
       <div className="side-profile">
         <Avatar name={profile?.name} photo={profile?.photo || user?.photoURL} />
         <div className="grow">
           <div className="bold ellipsis">{profile?.name}</div>
-          <div className="tiny muted">{roleLabel(role)}</div>
+          <div className="tiny muted">{roleLabel(role)}{profile?.suspended ? ` · ${t("Suspended")}` : ""}</div>
         </div>
       </div>
       {items.map(([to, icon, label, count]) => (

@@ -10,12 +10,20 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, { method = "GET", body } = {}) {
+export const API_BASE = BASE;
+
+// The signed-in user's Firebase login token is sent with every request so the
+// server knows who is asking. AuthProvider plugs in the function that gets it.
+let getToken = async () => null;
+export function setTokenGetter(fn) { getToken = fn; }
+
+export async function api(path, { method = "GET", body } = {}, retried = false) {
   let res;
+  const token = await getToken(false).catch(() => null);
   try {
     res = await fetch(BASE + path, {
       method,
-      headers: body ? { "Content-Type": "application/json" } : undefined,
+      headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -24,6 +32,11 @@ export async function api(path, { method = "GET", body } = {}) {
   let data = null;
   const text = await res.text();
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  // An expired token: get a fresh one and try once more
+  if (res.status === 401 && data && data.code === "auth_invalid" && !retried) {
+    await getToken(true).catch(() => null);
+    return api(path, { method, body }, true);
+  }
   if (!res.ok) throw new ApiError((data && data.error) || `Request failed (${res.status})`, res.status, data && data.code);
   return data;
 }

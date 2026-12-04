@@ -4,6 +4,7 @@ import { FormError, Modal, Spinner, useToast } from "./ui";
 import { api, enc } from "../lib/api";
 import { currentPosition } from "../lib/geo";
 import usePoll from "../hooks/usePoll";
+import { t } from "../lib/i18n";
 
 const seenKey = (rideId, me) => `jatrify:seen:${rideId}:${me}`;
 const getSeen = (rideId, me) => { try { return Number(localStorage.getItem(seenKey(rideId, me))) || 0; } catch { return 0; } };
@@ -37,8 +38,8 @@ function ChatPanel({ ride, me, email, onClose }) {
   usePoll(load, 3000, true, [ride._id]);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs && msgs.length]);
 
-  const send = async (t) => {
-    const body = (t ?? text).trim();
+  const send = async (quick) => {
+    const body = (quick ?? text).trim();
     if (!body) return;
     setBusy(true); setError("");
     try { const m = await api(`/rides/${ride._id}/messages`, { method: "POST", body: { email, text: body } }); setMsgs((l) => [...(l || []), m]); setText(""); }
@@ -47,11 +48,11 @@ function ChatPanel({ ride, me, email, onClose }) {
   };
 
   return (
-    <Modal title={`Chat with ${other?.split(" ")[0] || ""}`} onClose={onClose} width={460}>
+    <Modal title={t("Chat with {name}", { name: other?.split(" ")[0] || "" })} onClose={onClose} width={460}>
       <div className="chat">
         <div className="chat-list">
           {!msgs && <div className="center" style={{ padding: 30 }}><Spinner /></div>}
-          {msgs && msgs.length === 0 && <p className="small muted center" style={{ padding: "26px 10px" }}>Messages stay inside Jatrify. Your phone number isn't shared.</p>}
+          {msgs && msgs.length === 0 && <p className="small muted center" style={{ padding: "26px 10px" }}>{t("Messages stay inside Jatrify. Your phone number isn't shared.")}</p>}
           {msgs && msgs.map((m) => (
             <div key={m._id} className={`bubble ${m.from === me ? "mine" : ""}`}>
               <div>{m.text}</div>
@@ -67,11 +68,11 @@ function ChatPanel({ ride, me, email, onClose }) {
             </div>
             <FormError error={error} />
             <form className="row" onSubmit={(e) => { e.preventDefault(); send(); }}>
-              <input className="input grow" value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" maxLength={500} aria-label="Message" />
-              <button className="btn btn-gold" disabled={busy || !text.trim()} aria-label="Send"><Icon name="send" size={18} /></button>
+              <input className="input grow" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("Type a message")} maxLength={500} aria-label={t("Message")} />
+              <button className="btn btn-gold" disabled={busy || !text.trim()} aria-label={t("Send")}><Icon name="send" size={18} /></button>
             </form>
           </>
-        ) : <p className="tiny muted center">Chat is closed because this trip has ended.</p>}
+        ) : <p className="tiny muted center">{t("Chat is closed because this trip has ended.")}</p>}
       </div>
     </Modal>
   );
@@ -104,11 +105,11 @@ export const shareUrl = (ride) => `${window.location.origin}/trip/${ride.shareTo
 
 export async function shareTrip(ride, toast) {
   const url = shareUrl(ride);
-  const text = `Follow my Jatrify trip to ${ride.dropoff.name} live:`;
+  const text = t("Follow my Jatrify trip to {place} live:", { place: ride.dropoff.name });
   try {
     if (navigator.share) { await navigator.share({ title: "My Jatrify trip", text, url }); return; }
   } catch (e) { if (e.name === "AbortError") return; }
-  try { await navigator.clipboard.writeText(url); toast.success("Trip link copied", "Send it to a friend or family member."); }
+  try { await navigator.clipboard.writeText(url); toast.success(t("Trip link copied"), t("Send it to a friend or family member.")); }
   catch { window.prompt("Copy this link:", url); }
 }
 
@@ -144,27 +145,27 @@ function SafetyPanel({ ride, me, email, onClose }) {
   };
 
   return (
-    <Modal title="Safety" onClose={onClose} width={460}>
+    <Modal title={t("Safety")} onClose={onClose} width={460}>
       <div className="stack">
-        <a className="btn btn-danger btn-lg btn-block sos-call" href="tel:999"><Icon name="phone" />Call 999 (Bangladesh emergency)</a>
-        <p className="tiny muted center" style={{ marginTop: -4 }}>Police, fire and ambulance. Free from any phone.</p>
+        <a className="btn btn-danger btn-lg btn-block sos-call" href="tel:999"><Icon name="phone" />{t("Call 999 (Bangladesh emergency)")}</a>
+        <p className="tiny muted center" style={{ marginTop: -4 }}>{t("Police, fire and ambulance. Free from any phone.")}</p>
         <hr className="divider" />
         {sent ? (
           <div className="panel stack sm" style={{ borderColor: "rgba(52,211,153,.35)" }}>
-            <div className="row"><Icon name="checkCircle" style={{ color: "var(--green)" }} /><b>Jatrify's safety team has been alerted</b></div>
+            <div className="row"><Icon name="checkCircle" style={{ color: "var(--green)" }} /><b>{t("Jatrify's safety team has been alerted")}</b></div>
             <p className="small text-2">We've shared this trip's details{" "}and your location with our team. Keep your phone with you. If you're in danger, call 999.</p>
           </div>
         ) : (
           <>
-            <b>Report a safety problem</b>
-            <p className="small muted" style={{ marginTop: -6 }}>Our team sees the trip, the {me === "rider" ? "driver and vehicle" : "rider"} and your location.</p>
-            <textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} placeholder="What's happening? (optional)" maxLength={500} />
+            <b>{t("Report a safety problem")}</b>
+            <p className="small muted" style={{ marginTop: -6 }}>{me === "rider" ? t("Our team sees the trip, the driver and vehicle, and your location.") : t("Our team sees the trip, the rider and your location.")}</p>
+            <textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("What's happening? (optional)")} maxLength={500} />
             <FormError error={error} />
-            <button className="btn btn-outline btn-lg" disabled={busy} onClick={alertTeam}>{busy ? <Spinner /> : <><Icon name="siren" />Alert Jatrify safety team</>}</button>
+            <button className="btn btn-outline btn-lg" disabled={busy} onClick={alertTeam}>{busy ? <Spinner /> : <><Icon name="siren" />{t("Alert Jatrify safety team")}</>}</button>
           </>
         )}
         {me === "rider" && ride.shareToken && (
-          <button className="btn btn-ghost" onClick={() => shareTrip(ride, toast)}><Icon name="share" />Share live trip with someone</button>
+          <button className="btn btn-ghost" onClick={() => shareTrip(ride, toast)}><Icon name="share" />{t("Share live trip with someone")}</button>
         )}
       </div>
     </Modal>

@@ -10,6 +10,7 @@ import { typesById } from "../../lib/pricing";
 import useTitle from "../../hooks/useTitle";
 import usePoll from "../../hooks/usePoll";
 import { PageHead } from "./DashboardLayout";
+import { DocPhoto } from "./Driver";
 
 function RidesTable({ rides }) {
   return (
@@ -33,6 +34,48 @@ function RidesTable({ rides }) {
         ))}</tbody>
       </table>
     </div>
+  );
+}
+
+// Small bar chart for the last two weeks (no chart library needed)
+function MiniBars({ data, field, color = "var(--gold)", format = (v) => v, title }) {
+  const max = Math.max(1, ...data.map((d) => d[field]));
+  const total = data.reduce((s, d) => s + d[field], 0);
+  const W = 280, H = 90, gap = 3, bw = (W - gap * (data.length - 1)) / data.length;
+  return (
+    <div className="card tight stack sm">
+      <div className="row between"><span className="small muted">{title}</span><b>{format(total)}</b></div>
+      <svg viewBox={`0 0 ${W} ${H + 16}`} className="mini-bars" role="img" aria-label={`${title}: ${format(total)} over ${data.length} days`}>
+        {data.map((d, i) => {
+          const h = Math.max(d[field] ? 3 : 1, (d[field] / max) * H);
+          return (
+            <g key={d.date}>
+              <rect x={i * (bw + gap)} y={H - h} width={bw} height={h} rx={2} fill={d[field] ? color : "var(--line)"}><title>{`${d.date}: ${format(d[field])}`}</title></rect>
+              {(i === 0 || i === data.length - 1) && <text x={i * (bw + gap) + bw / 2} y={H + 13} textAnchor="middle" className="mini-label">{d.date.slice(5).replace("-", "/")}</text>}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+function Charts() {
+  const { user } = useAuth();
+  const [data, setData] = useState(null);
+  useEffect(() => { api(`/admin/charts?admin=${enc(user.email)}&days=14`).then(setData).catch(() => setData([])); }, [user.email]);
+  if (!data) return <div className="skeleton" style={{ height: 140, marginBottom: 24 }} />;
+  if (!data.length) return null;
+  return (
+    <>
+      <div className="row between" style={{ marginBottom: 12 }}><h3 style={{ fontSize: 18 }}>Last 14 days</h3></div>
+      <div className="grid four" style={{ marginBottom: 28 }}>
+        <MiniBars data={data} field="trips" title="Completed trips" />
+        <MiniBars data={data} field="revenue" title="Fares" format={taka} color="var(--green)" />
+        <MiniBars data={data} field="signups" title="New sign-ups" color="var(--blue)" />
+        <MiniBars data={data} field="cancelled" title="Cancelled" color="var(--red)" />
+      </div>
+    </>
   );
 }
 
@@ -64,6 +107,12 @@ export function AdminOverview() {
             <Stat label="Drivers" value={stats.drivers} icon="steering" />
             <Stat label="Fleet owners" value={stats.owners} icon="fleet" hint={`${plural(stats.scheduled, "scheduled ride")} · ${taka(stats.discounts)} in promo discounts`} />
           </div>
+          <div className="grid three" style={{ marginBottom: 28 }}>
+            <Stat label={`Jatrify commission (${stats.commissionPct}%)`} value={taka(stats.commission || 0)} icon="chart" hint="From completed trips, tips excluded" />
+            <Link to="/dashboard/support" style={{ display: "block" }}><Stat label="Open support requests" value={stats.openTickets || 0} icon="lifebuoy" hint="Tap to answer" /></Link>
+            <Stat label="Suspended accounts" value={stats.suspended || 0} icon="ban" />
+          </div>
+          <Charts />
           {stats.openIncidents > 0 && (
             <Link to="/dashboard/safety" className="card row" style={{ marginBottom: 16, borderColor: "rgba(248,113,113,.45)", background: "var(--red-soft)" }}>
               <Icon name="siren" style={{ color: "var(--red)" }} size={22} />
@@ -142,6 +191,7 @@ export function Approvals() {
                 <div className="info-row"><span>Owner</span><span>{v.ownerName}</span></div>
                 <div className="info-row"><span>Submitted</span><span>{timeAgo(v.createdAt)}</span></div>
                 {v.driverName && <div className="info-row"><span>Driver</span><span>{v.driverName}</span></div>}
+                <div className="info-row"><span>Registration paper</span><span>{v.registrationDocId ? <DocPhoto id={v.registrationDocId} label="View registration" /> : <span className="muted small">Not uploaded</span>}</span></div>
               </div>
               {v.status === "pending" && (
                 <div className="row">
@@ -158,16 +208,42 @@ export function Approvals() {
   );
 }
 
+function SuspendModal({ target, onClose, onDone }) {
+  const { user } = useAuth();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const lift = target.suspended;
+  const go = async (e) => {
+    e.preventDefault(); setBusy(true); setError("");
+    try { onDone(await api(`/admin/users/${enc(target.email)}/suspend`, { method: "PATCH", body: { admin: user.email, suspended: !lift, reason } })); onClose(); }
+    catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+  return (
+    <Modal title={lift ? `Restore ${target.name}?` : `Suspend ${target.name}?`} onClose={onClose} width={460}>
+      <form className="stack" onSubmit={go}>
+        <p className="small text-2">{lift ? "They'll be able to book, drive and manage vehicles again." : "They can still log in, see their history and contact support, but can't book rides, go online or change anything. Drivers are taken offline."}</p>
+        {!lift && <textarea className="textarea" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (shown to the user)" maxLength={200} required aria-label="Reason" />}
+        <FormError error={error} />
+        <button className={`btn btn-lg ${lift ? "btn-gold" : "btn-danger"}`} disabled={busy || (!lift && reason.trim().length < 3)}>{busy ? <Spinner /> : lift ? "Restore account" : "Suspend account"}</button>
+      </form>
+    </Modal>
+  );
+}
+
 export function Users() {
   useTitle("Users");
   const { user } = useAuth();
+  const toast = useToast();
   const [users, setUsers] = useState(null);
+  const [acting, setActing] = useState(null);
   const [role, setRole] = useState("all");
   const [q, setQ] = useState("");
   useEffect(() => { api(`/admin/users?admin=${enc(user.email)}`).then(setUsers).catch(() => setUsers([])); }, [user.email]);
   const shown = useMemo(() => (users || []).filter((u) => {
     const r = u.isAdmin ? "admin" : u.role;
-    if (role !== "all" && r !== role) return false;
+    if (role === "suspended" ? !u.suspended : role !== "all" && r !== role) return false;
     const s = q.trim().toLowerCase();
     return !s || u.name.toLowerCase().includes(s) || u.email.includes(s) || (u.phone || "").includes(s);
   }), [users, role, q]);
@@ -177,7 +253,7 @@ export function Users() {
       <PageHead title="Users" sub={`${users.length} accounts on Jatrify`} />
       <div className="row wrap" style={{ marginBottom: 16 }}>
         <div className="chips grow">
-          {[["all", "All"], ["rider", "Riders"], ["driver", "Drivers"], ["owner", "Fleet owners"], ["admin", "Admins"]].map(([k, l]) => (
+          {[["all", "All"], ["rider", "Riders"], ["driver", "Drivers"], ["owner", "Fleet owners"], ["admin", "Admins"], ["suspended", "Suspended"]].map(([k, l]) => (
             <button key={k} className={`chip ${role === k ? "active" : ""}`} onClick={() => setRole(k)}>{l}</button>
           ))}
         </div>
@@ -185,7 +261,7 @@ export function Users() {
       </div>
       <div className="table-wrap">
         <table className="table">
-          <thead><tr><th>User</th><th>Role</th><th>Phone</th><th>City</th><th>Joined</th></tr></thead>
+          <thead><tr><th>User</th><th>Role</th><th>Phone</th><th>City</th><th>Joined</th><th /></tr></thead>
           <tbody>{shown.map((u) => (
             <tr key={u.email}>
               <td><div className="row" style={{ gap: 10 }}><Avatar name={u.name} photo={u.photo} size="sm" /><div><div className="bold small">{u.name}</div><div className="tiny muted">{u.email}</div></div></div></td>
@@ -193,11 +269,18 @@ export function Users() {
               <td className="small">{u.phone || "—"}</td>
               <td className="small">{u.location || "—"}</td>
               <td className="small muted">{dateTime(u.createdAt)}</td>
+              <td>{u.isAdmin || u.email === user.email ? null : u.suspended
+                ? <div className="row" style={{ gap: 8 }}><span className="badge red" title={u.suspendReason}>Suspended</span><button className="btn btn-ghost btn-sm" onClick={() => setActing(u)}>Restore</button></div>
+                : <button className="btn btn-ghost btn-sm" onClick={() => setActing(u)}><Icon name="ban" size={15} />Suspend</button>}</td>
             </tr>
           ))}</tbody>
         </table>
         {shown.length === 0 && <p className="muted center" style={{ padding: 20 }}>No users match.</p>}
       </div>
+      {acting && <SuspendModal target={acting} onClose={() => setActing(null)} onDone={(u) => {
+        setUsers((l) => l.map((x) => (x.email === u.email ? { ...x, ...u } : x)));
+        toast.info(u.suspended ? `${u.name} suspended` : `${u.name} restored`);
+      }} />}
     </>
   );
 }
@@ -367,6 +450,74 @@ export function SafetyAlerts() {
           ))}
         </div>
       )}
+    </>
+  );
+}
+
+// Driver payouts: what each driver has earned after commission, and what's been paid
+function PayModal({ row, onClose, onDone }) {
+  const { user } = useAuth();
+  const [amount, setAmount] = useState(String(Math.max(0, row.balance)));
+  const [note, setNote] = useState("bKash payout");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <Modal title={`Pay ${row.name}`} onClose={onClose} width={440}>
+      <form className="stack" onSubmit={async (e) => {
+        e.preventDefault(); setBusy(true); setError("");
+        try { await api("/admin/payouts", { method: "POST", body: { admin: user.email, payee: row.email, amount: Number(amount), note } }); onDone(); onClose(); }
+        catch (err) { setError(err.message); }
+        setBusy(false);
+      }}>
+        <div className="panel small"><div className="info-row"><span>Still owed</span><b>{taka(row.balance)}</b></div><div className="info-row"><span>Phone</span><span>{row.phone || "—"}</span></div></div>
+        <p className="tiny muted">Send the money yourself (bKash, bank), then record it here. The driver gets a notification.</p>
+        <div className="field"><label className="label" htmlFor="p-amt">Amount paid (৳)</label><input id="p-amt" className="input" type="number" min="1" value={amount} onChange={(e) => setAmount(e.target.value)} required /></div>
+        <div className="field"><label className="label" htmlFor="p-note">Note</label><input id="p-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} /></div>
+        <FormError error={error} />
+        <button className="btn btn-gold btn-lg" disabled={busy || !(Number(amount) > 0)}>{busy ? <Spinner /> : "Record payout"}</button>
+      </form>
+    </Modal>
+  );
+}
+
+export function Payouts() {
+  useTitle("Payouts");
+  const { user } = useAuth();
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [paying, setPaying] = useState(null);
+  const load = useCallback(() => api(`/admin/payouts?admin=${enc(user.email)}`).then(setData).catch(() => setData({ rows: [] })), [user.email]);
+  useEffect(() => { load(); }, [load]);
+  if (!data) return <PageLoading />;
+  const owed = data.rows.reduce((s, r) => s + Math.max(0, r.balance), 0);
+  return (
+    <>
+      <PageHead title="Driver payouts" sub={`Drivers keep fares minus ${data.commissionPct}% Jatrify commission. Tips are never commissioned. Set COMMISSION_PCT on the server to change it.`} />
+      <div className="grid three" style={{ marginBottom: 20 }}>
+        <Stat label="Owed to drivers" value={taka(owed)} icon="wallet" accent />
+        <Stat label="Commission earned" value={taka(data.rows.reduce((s, r) => s + r.commission, 0))} icon="chart" />
+        <Stat label="Paid out so far" value={taka(data.rows.reduce((s, r) => s + r.paidOut, 0))} icon="checkCircle" />
+      </div>
+      {data.rows.length === 0 ? <Empty icon="wallet" title="No drivers yet" /> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Driver</th><th>Trips</th><th>Fares + fees</th><th>Commission</th><th>Tips</th><th>Paid</th><th>Owed</th><th /></tr></thead>
+            <tbody>{data.rows.map((r) => (
+              <tr key={r.email}>
+                <td><div className="bold small">{r.name}</div><div className="tiny muted">{r.email}</div></td>
+                <td className="small">{r.trips}</td>
+                <td className="small">{taka(r.fares)}</td>
+                <td className="small" style={{ color: r.commission ? "var(--red)" : undefined }}>{r.commission ? `−${taka(r.commission)}` : taka(0)}</td>
+                <td className="small">{taka(r.tips)}</td>
+                <td className="small">{taka(r.paidOut)}{r.lastPayoutAt && <div className="tiny muted">{timeAgo(r.lastPayoutAt)}</div>}</td>
+                <td><b style={{ color: r.balance > 0 ? "var(--gold)" : "inherit" }}>{taka(r.balance)}</b></td>
+                <td>{r.balance > 0 && <button className="btn btn-gold btn-sm" onClick={() => setPaying(r)}>Pay</button>}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+      {paying && <PayModal row={paying} onClose={() => setPaying(null)} onDone={() => { toast.success("Payout recorded", `${paying.name} has been notified.`); load(); }} />}
     </>
   );
 }

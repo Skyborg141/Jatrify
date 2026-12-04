@@ -4,10 +4,12 @@ import Icon from "./Icons";
 import { Avatar, PageLoading } from "./ui";
 import { useAuth } from "../auth/AuthProvider";
 import { roleLabel } from "../lib/format";
+import { AccountBanners, NotificationBell } from "./AccountBits";
+import { LangSwitch, t } from "../lib/i18n";
 
 export function Brand() {
   return (
-    <Link to="/" className="brand" aria-label="Jatrify home">
+    <Link to="/" className="brand" aria-label={t("Jatrify home")}>
       <img src="/Logo/jatrify.png" alt="" />
       <span>Jatrify</span>
     </Link>
@@ -27,7 +29,7 @@ function UserMenu() {
   const name = profile?.name || user?.displayName || user?.email;
   return (
     <div className="user-menu" ref={ref}>
-      <button className="user-trigger" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label="Account menu">
+      <button className="user-trigger" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={t("Account menu")}>
         <Avatar name={name} photo={profile?.photo || user?.photoURL} size="sm" />
         <span className="small bold hide-sm ellipsis" style={{ maxWidth: 120 }}>{name?.split(" ")[0]}</span>
       </button>
@@ -35,14 +37,15 @@ function UserMenu() {
         <div className="dropdown" onClick={() => setOpen(false)}>
           <div style={{ padding: "8px 12px 12px" }}>
             <div className="bold ellipsis">{name}</div>
-            <div className="tiny muted">{role ? roleLabel(role) : "Finish setting up your account"}</div>
+            <div className="tiny muted">{role ? roleLabel(role) : t("Finish setting up your account")}</div>
           </div>
           <hr className="divider" />
-          <Link to="/dashboard"><Icon name="grid" />Dashboard</Link>
-          <Link to="/ride"><Icon name="car" />Book a ride</Link>
-          <Link to="/dashboard/profile"><Icon name="user" />Profile</Link>
+          <Link to="/dashboard"><Icon name="grid" />{t("Dashboard")}</Link>
+          <Link to="/ride"><Icon name="car" />{t("Book a ride")}</Link>
+          <Link to="/dashboard/profile"><Icon name="user" />{t("Profile")}</Link>
+          <Link to="/dashboard/help"><Icon name="lifebuoy" />{t("Help")}</Link>
           <hr className="divider" />
-          <button onClick={async () => { await logout(); navigate("/"); }}><Icon name="logout" />Log out</button>
+          <button onClick={async () => { await logout(); navigate("/"); }}><Icon name="logout" />{t("Log out")}</button>
         </div>
       )}
     </div>
@@ -59,33 +62,36 @@ export function Navbar() {
       <div className="container">
         <Brand />
         <nav className="nav-links">
-          <NavLink to="/ride">Ride</NavLink>
-          <Link to="/#drive">Drive</Link>
-          <Link to="/#fleet">Fleet</Link>
-          <Link to="/#safety">Safety</Link>
+          <NavLink to="/ride">{t("Ride")}</NavLink>
+          <Link to="/#drive">{t("Drive")}</Link>
+          <Link to="/#fleet">{t("Fleet")}</Link>
+          <Link to="/#safety">{t("Safety")}</Link>
         </nav>
         <div className="nav-right">
+          <LangSwitch className="hide-sm" />
           {!loading && !user && (
             <>
-              <Link to="/login" className="btn btn-ghost btn-sm hide-sm">Log in</Link>
-              <Link to="/signup" className="btn btn-white btn-sm btn-pill">Sign up</Link>
+              <Link to="/login" className="btn btn-ghost btn-sm hide-sm">{t("Log in")}</Link>
+              <Link to="/signup" className="btn btn-white btn-sm btn-pill">{t("Sign up")}</Link>
             </>
           )}
           {!loading && user && (
             <>
-              <Link to="/dashboard" className="btn btn-dark btn-sm hide-sm"><Icon name="grid" />Dashboard</Link>
+              <Link to="/dashboard" className="btn btn-dark btn-sm hide-sm"><Icon name="grid" />{t("Dashboard")}</Link>
+              <NotificationBell />
               <UserMenu />
             </>
           )}
-          <button className="icon-btn menu-btn" onClick={() => setMenu((m) => !m)} aria-label="Menu"><Icon name={menu ? "close" : "menu"} /></button>
+          <button className="icon-btn menu-btn" onClick={() => setMenu((m) => !m)} aria-label={t("Menu")}><Icon name={menu ? "close" : "menu"} /></button>
         </div>
       </div>
       {menu && (
         <div className="mobile-menu">
-          <Link to="/ride">Ride</Link>
-          <Link to="/#drive">Drive</Link>
-          <Link to="/#fleet">Fleet</Link>
-          {user ? <Link to="/dashboard">Dashboard</Link> : <Link to="/login">Log in</Link>}
+          <Link to="/ride">{t("Ride")}</Link>
+          <Link to="/#drive">{t("Drive")}</Link>
+          <Link to="/#fleet">{t("Fleet")}</Link>
+          {user ? <Link to="/dashboard">{t("Dashboard")}</Link> : <Link to="/login">{t("Log in")}</Link>}
+          <div style={{ padding: "10px 0" }}><LangSwitch /></div>
         </div>
       )}
     </header>
@@ -99,29 +105,29 @@ export function Footer() {
         <div className="footer-grid">
           <div className="stack">
             <Brand />
-            <p className="muted small" style={{ maxWidth: 320 }}>Rides across Dhaka by motorbike, CNG, car and van, with upfront fares and drivers from approved fleets.</p>
+            <p className="muted small" style={{ maxWidth: 320 }}>{t("Rides across Dhaka by motorbike, CNG, car and van, with upfront fares and drivers from approved fleets.")}</p>
           </div>
           <div>
-            <h5>Ride</h5>
-            <Link to="/ride">Book a ride</Link>
-            <Link to="/#types">Ride options</Link>
-            <Link to="/#safety">Safety</Link>
+            <h5>{t("Ride")}</h5>
+            <Link to="/ride">{t("Book a ride")}</Link>
+            <Link to="/#types">{t("Ride options")}</Link>
+            <Link to="/#safety">{t("Safety")}</Link>
           </div>
           <div>
-            <h5>Earn</h5>
-            <Link to="/signup?role=driver">Drive with Jatrify</Link>
-            <Link to="/signup?role=owner">Add your fleet</Link>
+            <h5>{t("Earn")}</h5>
+            <Link to="/signup?role=driver">{t("Drive with Jatrify")}</Link>
+            <Link to="/signup?role=owner">{t("Add your fleet")}</Link>
           </div>
           <div>
-            <h5>Account</h5>
-            <Link to="/login">Log in</Link>
-            <Link to="/signup">Sign up</Link>
-            <Link to="/dashboard">Dashboard</Link>
+            <h5>{t("Account")}</h5>
+            <Link to="/login">{t("Log in")}</Link>
+            <Link to="/signup">{t("Sign up")}</Link>
+            <Link to="/dashboard">{t("Dashboard")}</Link>
           </div>
         </div>
         <div className="footer-bottom">
           <span>© {new Date().getFullYear()} Jatrify. A portfolio project, not a real ride service.</span>
-          <span>Map data © OpenStreetMap contributors</span>
+          <span>{t("Map data © OpenStreetMap contributors")}</span>
         </div>
       </div>
     </footer>
@@ -140,6 +146,7 @@ export function PublicLayout({ footer = true }) {
   return (
     <>
       <Navbar />
+      <AccountBanners />
       <main><Outlet /></main>
       {footer && <Footer />}
     </>
@@ -156,9 +163,9 @@ export function RequireAuth({ children }) {
     return (
       <div className="container" style={{ padding: "80px 24px", maxWidth: 560 }}>
         <div className="card stack">
-          <h2>We couldn't load your account</h2>
+          <h2>{t("We couldn't load your account")}</h2>
           <p className="text-2">{profileError}</p>
-          <button className="btn btn-gold" onClick={() => window.location.reload()}>Try again</button>
+          <button className="btn btn-gold" onClick={() => window.location.reload()}>{t("Try again")}</button>
         </div>
       </div>
     );

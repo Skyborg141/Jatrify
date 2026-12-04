@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import Icon from "./Icons";
 import { initials } from "../lib/format";
+import { t } from "../lib/i18n";
 
 // ---------- Avatar ----------
 export function Avatar({ name, photo, size = "" }) {
@@ -10,7 +11,7 @@ export function Avatar({ name, photo, size = "" }) {
 }
 
 // ---------- Loading & empty ----------
-export const Spinner = ({ lg }) => <span className={`spinner ${lg ? "lg" : ""}`} role="status" aria-label="Loading" />;
+export const Spinner = ({ lg }) => <span className={`spinner ${lg ? "lg" : ""}`} role="status" aria-label={t("Loading")} />;
 export const PageLoading = () => <div className="page-loading"><Spinner lg /></div>;
 
 export function Empty({ icon = "inbox", title, children, action }) {
@@ -41,7 +42,7 @@ const STATUS = {
 };
 export function Status({ status, label }) {
   const [color, text] = STATUS[status] || ["gray", status];
-  return <span className={`badge ${color}`}><span className="dot" />{label || text}</span>;
+  return <span className={`badge ${color}`}><span className="dot" />{label || t(text)}</span>;
 }
 
 // ---------- Stars ----------
@@ -70,7 +71,7 @@ export function Modal({ title, onClose, children, width }) {
       <div className="modal" style={width ? { maxWidth: width } : undefined} role="dialog" aria-modal="true" aria-label={title}>
         <div className="row between" style={{ marginBottom: 18 }}>
           <h3>{title}</h3>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
+          <button className="icon-btn" onClick={onClose} aria-label={t("Close")}><Icon name="close" /></button>
         </div>
         {children}
       </div>
@@ -78,13 +79,13 @@ export function Modal({ title, onClose, children, width }) {
   );
 }
 
-export function Confirm({ title, message, confirmLabel = "Confirm", danger, onConfirm, onClose }) {
+export function Confirm({ title, message, confirmLabel = t("Confirm"), danger, onConfirm, onClose }) {
   const [busy, setBusy] = useState(false);
   return (
     <Modal title={title} onClose={onClose} width={440}>
       <p className="text-2" style={{ marginBottom: 22 }}>{message}</p>
       <div className="row" style={{ justifyContent: "flex-end" }}>
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-ghost" onClick={onClose}>{t("Go back")}</button>
         <button className={`btn ${danger ? "btn-danger" : "btn-gold"}`} disabled={busy}
           onClick={async () => { setBusy(true); try { await onConfirm(); onClose(); } finally { setBusy(false); } }}>
           {busy ? <Spinner /> : confirmLabel}
@@ -103,26 +104,26 @@ export function ToastProvider({ children }) {
   const push = useCallback((type, title, message) => {
     const id = Math.random().toString(36).slice(2);
     setItems((l) => [...l.slice(-3), { id, type, title, message }]);
-    setTimeout(() => setItems((l) => l.filter((t) => t.id !== id)), 4500);
+    setTimeout(() => setItems((l) => l.filter((x) => x.id !== id)), 4500);
   }, []);
   const api = useRef(null);
   if (!api.current) {
     api.current = {
-      success: (t, m) => push("success", t, m),
-      error: (t, m) => push("error", t, m),
-      info: (t, m) => push("info", t, m),
+      success: (title, m) => push("success", title, m),
+      error: (title, m) => push("error", title, m),
+      info: (title, m) => push("info", title, m),
     };
   }
   return (
     <ToastCtx.Provider value={api.current}>
       {children}
       <div className="toasts" aria-live="polite">
-        {items.map((t) => (
-          <div key={t.id} className={`toast ${t.type}`}>
-            <Icon className="ti" name={t.type === "success" ? "checkCircle" : t.type === "error" ? "alert" : "info"} />
+        {items.map((x) => (
+          <div key={x.id} className={`toast ${x.type}`}>
+            <Icon className="ti" name={x.type === "success" ? "checkCircle" : x.type === "error" ? "alert" : "info"} />
             <div>
-              <div className="bold">{t.title}</div>
-              {t.message && <div className="small text-2">{t.message}</div>}
+              <div className="bold">{x.title}</div>
+              {x.message && <div className="small text-2">{x.message}</div>}
             </div>
           </div>
         ))}

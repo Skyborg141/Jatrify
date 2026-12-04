@@ -16,6 +16,7 @@
   <img alt="Firebase Auth" src="https://img.shields.io/badge/Firebase_Auth-1a1a1a?logo=firebase&logoColor=ffca28">
 </p>
 
+*Formerly “Taxi Bhai”. Jatrify is a portfolio project: no real rides or payments take place.*
 
 ---
 
@@ -25,10 +26,10 @@ Jatrify connects four kinds of people:
 
 | Role | What they do |
 |---|---|
-| **Rider** | Searches any address in Dhaka, adds up to 2 stops, books now or schedules up to 7 days ahead, compares five ride types with upfront fares (busy-time prices shown first), applies promo codes, watches the driver arrive live on the map, chats with the driver, shares a live trip link, uses the Safety button (999 / alert the team), pays cash or bKash, rates and tips. Saves Home, Work and other places. |
-| **Driver** | Applies to drive a fleet owner's vehicle. Goes online and shares phone GPS, sees requests closest first with distance to pickup and the rider's rating, accepts, navigates with Google Maps, chats with the rider, starts and completes trips, rates the rider, and tracks earnings and tips. Sends vehicle condition reports. |
-| **Fleet owner** | Lists vehicles for approval, reviews driver applications and chooses who drives, removes drivers, and sees trips, earnings per vehicle and condition reports. |
-| **Admin** | Approves or rejects vehicles, handles SOS safety alerts, creates and switches off promo codes, and sees platform stats, all users and all rides. |
+| **Rider** | Searches any address in Dhaka or drops a pin on the map, picks from recent and saved places, adds up to 2 stops, books now or schedules up to 7 days ahead, compares five ride types with upfront fares (busy-time prices shown first), applies promo codes and Jatrify credit, watches the driver arrive live on the map, chats with the driver, shares a live trip link, uses the Safety button (999 / alert the team), splits a bKash fare with friends, pays cash or bKash, rates and tips, gets emailed receipts, and asks for help (lost items, payment problems). Invites friends with a referral code. |
+| **Driver** | Uploads a licence photo and applies to drive a fleet owner's vehicle. Goes online and shares phone GPS, sees requests closest first, accepts, navigates with Google Maps, taps "I've arrived" (the rider sees a waiting timer), marks no-shows, chats with the rider, starts and completes trips, rates the rider, and sees earnings after commission, payouts and what's still owed. |
+| **Fleet owner** | Lists vehicles (with a registration paper photo) for approval, reviews driver applications with the driver's licence photo, removes drivers, and sees trips, earnings per vehicle and condition reports. |
+| **Admin** | Approves or rejects vehicles, handles SOS alerts and support requests, suspends accounts, records driver payouts, manages promo codes, and sees 14-day charts, commission, all users and all rides. |
 
 ### Uber-style features
 
@@ -40,14 +41,25 @@ Jatrify connects four kinds of people:
 - **Promo codes:** checked on the server (percentage or flat, minimum fare, once per rider, total uses, expiry). Jatrify covers the discount, so drivers still earn the full fare. `WELCOME50` (50% off, up to ৳100, once per rider) and `JATRA20` (৳20 off fares from ৳150) are created automatically on first start.
 - **Safety:** in-app chat with quick replies (no phone numbers shared), a share-my-trip page at `/trip/<token>` that shows only first names, vehicle and live progress, and an SOS panel that calls 999 or alerts the admin team with the trip and location.
 - **Ratings both ways, and tips.**
+- **Accounts:** sign in with Google or email, email verification (needed before booking, driving or adding vehicles), "Forgot password?" reset emails, show/hide password, and change or add a password from Profile. The server checks every request's Firebase login token, so nobody can act as someone else.
+- **Waiting and cancellation fees:** the driver waits 5 minutes free after arriving, then ৳3 a minute (up to ৳60). Cancelling is free until 3 minutes after a driver accepts, then ৳30, or ৳50 once the driver has arrived. A driver can mark a no-show after 5 minutes (৳50). Fees go to the driver and are added to the rider's next trip.
+- **Wallet, referrals and split fare:** Jatrify credit comes off the next fares automatically. A referral code gives a new rider ৳50 and the friend who invited them ৳50 after the first trip. bKash fares can be split with up to 3 other Jatrify users, who each pay their share.
+- **Notifications:** a bell with unread alerts in the app, and phone notifications (Web Push) for new requests, driver found or arrived, chat messages, split invites, support replies and payouts. No Firebase Cloud Messaging or paid service needed.
+- **Installable app:** Jatrify can be added to a phone's home screen and opens full-screen (Progressive Web App).
+- **Bangla:** rider and driver screens switch between English and বাংলা (EN | বাং in the top bar). Admin and fleet-owner screens stay in English.
+- **Help and support:** FAQ plus support requests linked to a trip; admins answer from a Support inbox.
+- **Driver payouts:** drivers keep fares minus a commission (20% by default, never on tips). Admins see what each driver is owed and record payouts.
+- **Emailed receipts:** sent through [Resend](https://resend.com) when `RESEND_API_KEY` is set.
 
 ### Ride lifecycle
 
 ```
-requested ──► accepted ──► ongoing ──► completed ──► paid ──► rated
-    │             │
-    └── cancelled ┘   (rider can cancel until the trip starts;
-                       if a driver cancels, the request goes back to other drivers)
+requested ──► accepted ──► arrived ──► ongoing ──► completed ──► paid ──► rated
+    │             │            │
+    └── cancelled ┘────────────┘   (rider can cancel until the trip starts, with a fee
+                                    after 3 minutes; if a driver cancels, the request
+                                    goes back to other drivers; after 5 minutes of
+                                    waiting the driver can mark a no-show)
 ```
 
 - Cash rides are marked paid when the driver completes the trip.
@@ -71,8 +83,8 @@ Distance is the real road distance (OSRM), or straight-line distance × 1.35 if 
 
 ## Tech stack
 
-- **Frontend:** React 18, Vite 5, React Router 6, Firebase Authentication (email/password and Google). Plain CSS design system (dark theme, gold accents, DM Sans). The map is a small custom component that draws OpenStreetMap tiles (darkened with CSS) with SVG markers and a route line, so no map library or API key is needed. With an optional free CARTO key it uses CARTO's "Dark Matter" tiles instead.
-- **Backend:** Node.js 18+, Express 4, MongoDB driver 6 (MongoDB Atlas in production).
+- **Frontend:** React 18, Vite 5, React Router 6, Firebase Authentication (email/password and Google), a service worker for install and Web Push, and a small built-in English/Bangla translation layer. Plain CSS design system (dark theme, gold accents, DM Sans). The map is a small custom component that draws OpenStreetMap tiles (darkened with CSS) with SVG markers and a route line, so no map library or API key is needed. With an optional free CARTO key it uses CARTO's "Dark Matter" tiles instead.
+- **Backend:** Node.js 18+, Express 4, MongoDB driver 6 (MongoDB Atlas in production). Firebase login tokens and Web Push signatures use Node's built-in `crypto`, so no extra packages.
 - **Hosting:** Frontend on Vercel, backend on Render, database on MongoDB Atlas.
 
 ## Project structure
@@ -81,6 +93,9 @@ Distance is the real road distance (OSRM), or straight-line distance × 1.35 if 
 Jatrify/
 ├── Jatrify_Backend/
 │   ├── index.js        # Express API (users, vehicles, applications, rides, reports, stats)
+│   ├── auth.js         # Checks Firebase login tokens
+│   ├── notify.js       # In-app notifications and Web Push
+│   ├── receipts.js     # Emailed receipts (Resend)
 │   ├── db.js           # MongoDB connection, plus an in-memory database for demos/tests
 │   ├── seed.js         # Demo accounts, vehicles and past trips (memory mode only)
 │   ├── pricing.js      # Fare and distance rules
@@ -88,12 +103,13 @@ Jatrify/
 └── Jatrify_Frontend/
     ├── firebase.config.js
     ├── index.html
+    ├── public/             # manifest, service worker (sw.js), app icons
     └── src/
         ├── App.jsx                 # Routes
         ├── styles.css              # Design system
         ├── auth/AuthProvider.jsx   # Firebase sign-in + Jatrify profile
         ├── components/             # Layout, MapView, PlaceInput, VehicleArt, Icons, ui
-        ├── lib/                    # api client, pricing, formatting, data.json
+        ├── lib/                    # api client, pricing, formatting, i18n + bn.js (Bangla), push
         └── pages/
             ├── Home.jsx, Ride.jsx, Auth.jsx, NotFound.jsx
             └── dashboard/          # Rider, Driver, Owner and Admin dashboards
@@ -121,7 +137,7 @@ USE_MEMORY_DB=1 SEED_DEMO=1 npm start
 $env:USE_MEMORY_DB="1"; $env:SEED_DEMO="1"; npm start
 ```
 
-This starts the API on `http://localhost:5000` with demo data that resets when the server stops.
+This starts the API on `http://localhost:5000` with demo data that resets when the server stops. Log in through the frontend as usual: the server checks your real Firebase login, so you need an internet connection.
 
 **With MongoDB Atlas:** copy `.env.example` to `.env`, put your connection string in `MONGODB_URI`, then run `npm start`. Data is stored in the `jatrify` database (change it with `DB_NAME`).
 
@@ -155,9 +171,24 @@ Sign-in goes through Firebase, so to log in as one of them, create the same emai
 | Part | Service | Settings |
 |---|---|---|
 | Database | MongoDB Atlas | Free M0 cluster. Network Access: allow `0.0.0.0/0` so Render can connect. |
-| Backend | Render (Web Service) | Root directory `Jatrify_Backend`, build `npm install`, start `npm start`, Auto-Deploy on commit. Environment: `MONGODB_URI` (required), `ADMIN_CODE` (your secret admin code, recommended), `DB_NAME` (default `jatrify`), `OSRM_URL` (own routing server, optional). |
+| Backend | Render (Web Service) | Root directory `Jatrify_Backend`, build `npm install`, start `npm start`, Auto-Deploy on commit. Environment: see the table below. |
 | Frontend | Vercel | Root directory `Jatrify_Frontend`, framework Vite. Environment: `VITE_API_URL` = your Render URL (no trailing slash), `VITE_CARTO_KEY` (optional, free key from [carto.com/basemaps/apikey](https://carto.com/basemaps/apikey) for CARTO dark tiles). `vercel.json` sends every route to `index.html`. |
 | Auth | Firebase | Enable Email/Password and Google sign-in. Under Authentication → Settings → Authorized domains, add your Vercel domain. |
+
+**Backend environment variables**
+
+| Name | Needed? | What it does |
+|---|---|---|
+| `MONGODB_URI` | Required | Atlas connection string. |
+| `ADMIN_CODE` | Recommended | Your secret admin code (see *Making an admin*). |
+| `COMMISSION_PCT` | Optional | Jatrify's share of each fare, 0–50. Default `20`. |
+| `RESEND_API_KEY` | Optional | Turns on emailed receipts. Free key from [resend.com](https://resend.com). Without a verified domain, Resend only delivers to your own Resend account email. |
+| `RECEIPT_FROM` | Optional | Sender, e.g. `Jatrify <receipts@yourdomain.com>` once your domain is verified. |
+| `VAPID_CONTACT` | Optional | Contact for push services, e.g. `mailto:you@example.com`. Push keys are created automatically and saved in the database. |
+| `FIREBASE_PROJECT_ID` | Optional | Default `jatrify`. Change only if you use another Firebase project. |
+| `DB_NAME`, `OSRM_URL` | Optional | Database name (default `jatrify`) and your own routing server. |
+
+**Updating a live site:** the backend now rejects requests without a login token, so deploy the **frontend first**, wait for Vercel to finish, then deploy the backend.
 
 Render's free plan sleeps after inactivity, so the first request can take up to a minute. The app shows “Can't reach the Jatrify server. It may be waking up…” while that happens.
 
@@ -185,10 +216,19 @@ All request and response bodies are JSON. Errors come back as `{ "error": "messa
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/users` | `{email, name, role, phone, location, photo}`. Role is `rider`, `driver` or `owner`. Returns the existing profile if one is already set up. |
+| POST | `/users` | `{email, name, role, phone, location, photo, referralCode}`. Role is `rider`, `driver` or `owner`. Returns the existing profile if one is already set up. |
+| GET | `/referrals/check?code=` | Public. 404 if the code doesn't exist. |
+| PATCH | `/users/:email/referral` | `{code}`: use a friend's code before your first trip. |
 | GET | `/users/:email` | 404 if there is no profile. Older accounts without a role return `role: null` and are sent to the role picker. |
 | PATCH | `/users/:email` | Update `name`, `phone`, `location`, `photo`. |
 | GET | `/admin/users?admin=` | Admin only. |
+| PATCH | `/admin/users/:email/suspend` | `{admin, suspended, reason}` |
+</details>
+
+<details>
+<summary><b>Login tokens</b></summary>
+
+Every request except public ones (`/quote`, `/drivers/nearby`, `/share/:token`, `/promos/check`, `/referrals/check`, `/stats/public`, `/push/key`) needs `Authorization: Bearer <Firebase ID token>`. The email in the body, query or path (`riderEmail`, `driverEmail`, `ownerEmail`, `email`, `admin`, …) must be the logged-in user's own. Suspended accounts can only read and contact support.
 </details>
 
 <details>
@@ -228,12 +268,26 @@ All request and response bodies are JSON. Errors come back as `{ "error": "messa
 | GET | `/rides/active?rider=` · `?driver=` | |
 | GET | `/rides?rider=` · `driver=` · `owner=` · `admin=` | Trip history. |
 | GET | `/rides/:id` | |
-| PATCH | `/rides/:id/accept` · `/start` · `/complete` | `{driverEmail}` |
-| PATCH | `/rides/:id/cancel` | `{email}` (rider or driver) |
-| PATCH | `/rides/:id/pay` | `{riderEmail, transactionId}` for bKash |
+| PATCH | `/rides/:id/accept` · `/arrived` · `/start` · `/complete` · `/no-show` | `{driverEmail}`. Start adds any waiting fee; no-show needs 5 minutes of waiting. |
+| PATCH | `/rides/:id/cancel` | `{email}` (rider or driver). Applies the rider's cancellation fee when due. |
+| PATCH | `/rides/:id/pay` | `{transactionId}` for bKash, by the rider or a split partner. |
+| POST | `/rides/:id/split` | `{riderEmail, inviteEmail}` (bKash rides, up to 3 people). `PATCH /rides/:id/split {email, accept}` answers; `GET /splits?email=` lists invites. |
 | PATCH | `/rides/:id/rate` | `{riderEmail, rating: 1-5, comment, tip}` |
 | POST | `/reports` | `{driverEmail, condition: good\|service\|damaged, fuel, odometer, note}` |
 | GET | `/reports?owner=` · `?driver=` | |
+| POST | `/documents` | `{email, kind: licence\|registration, data}` (a JPEG data URL, shrunk in the browser). `GET /documents/:id` for the uploader, admins, or an owner the driver applied to. |
+</details>
+
+<details>
+<summary><b>Notifications, support and payouts</b></summary>
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/notifications?email=` | `{unread, items}`. `PATCH /notifications/read {email}` marks all read. |
+| GET | `/push/key` | Public Web Push key. `POST /push/subscribe {email, subscription}`, `POST /push/unsubscribe`. |
+| POST | `/tickets` | `{email, category, rideId, message}`. `GET /tickets?email=` or `?admin=&status=`, `POST /tickets/:id/reply {email, text}`, `PATCH /tickets/:id {email, status: closed}`. |
+| GET | `/admin/charts?admin=&days=14` | Daily trips, fares, sign-ups and cancellations. |
+| GET | `/admin/payouts?admin=` | What each driver earned, the commission, and what's owed. `POST /admin/payouts {admin, payee, amount, note}` records a payout; `GET /payouts?driver=`. |
 </details>
 
 <details>
@@ -246,11 +300,11 @@ All request and response bodies are JSON. Errors come back as `{ "error": "messa
 
 ## Known limitations
 
-- The API identifies people by the email they send; it doesn't verify Firebase ID tokens on the server. Fine for a demo, not for real money.
-- bKash payment is a demo: any 8–12 character transaction ID is accepted. Tips are recorded but paid to the driver directly.
+- bKash payment is a demo: any 8–12 character transaction ID is accepted, and payouts are recorded by hand. Tips are recorded but paid to the driver directly.
 - Live tracking needs the driver to keep the Drive page open with location allowed. Without GPS, the car's position is estimated from the trip timings.
 - Photon and OSRM are free public services with fair-use limits. For heavy traffic, host your own or switch to a paid provider (set `OSRM_URL` on the backend).
-- No push notifications, SMS, in-app calling or native mobile apps. The web app works on phones in the browser.
+- No SMS, masked phone calls, shared (pool) rides, live traffic data or native app-store apps; these need paid services. The web app installs on phones and sends push notifications. On iPhone, push works only after adding Jatrify to the home screen (iOS 16.4 or newer).
+- Document photos are stored in MongoDB (each under ~450 KB). For many drivers, move them to a file store.
 
 ## Credits
 

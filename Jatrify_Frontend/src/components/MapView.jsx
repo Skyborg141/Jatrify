@@ -17,6 +17,15 @@ function project(lat, lng, z) {
   return { x: ((lng + 180) / 360) * scale, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * scale };
 }
 
+function unproject(x, y, z) {
+  const scale = TILE * 2 ** z;
+  const lng = (x / scale) * 360 - 180;
+  const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / scale))) * 180) / Math.PI;
+  return { lat, lng };
+}
+const MIN_Z = 10;
+const MAX_Z = 18;
+
 function useSize(ref) {
   const [size, setSize] = useState({ w: 0, h: 0 });
   useLayoutEffect(() => {
@@ -53,6 +62,23 @@ function along(pts, t) {
   return { end: pts[pts.length - 1], upto };
 }
 
+// Tiles and a lat/lng → screen converter for a map centred on world pixel (cx, cy) at zoom z
+function makeView(z, cx, cy, w, h) {
+  const left = cx - w / 2;
+  const top = cy - h / 2;
+  const tiles = [];
+  const max = 2 ** z;
+  for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + w) / TILE); tx++) {
+    for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + h) / TILE); ty++) {
+      if (ty < 0 || ty >= max) continue;
+      tiles.push({ key: `${z}/${tx}/${ty}`, src: tileUrl(z, ((tx % max) + max) % max, ty), x: tx * TILE - left, y: ty * TILE - top });
+    }
+  }
+  const toScreen = (p) => { const q = project(p.lat, p.lng, z); return { x: q.x - left, y: q.y - top }; };
+  return { z, cx, cy, tiles, toScreen };
+}
+const dist = (pointers) => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
+
 const line = (pts) => pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
 
 function Car({ x, y, angle, big = true }) {
@@ -84,13 +110,28 @@ function Car({ x, y, angle, big = true }) {
  * cars:     nearby drivers [{ lat, lng, heading }]
  * approach: dashed line from the car to the pickup (driver on the way)
  */
-export default function MapView({ points = [], path = null, route = false, progress = null, cars = [], approach = false, padding = 70, maxZoom = 16, className = "" }) {
+/**
+ * interactive: drag to move, wheel/pinch/buttons to zoom, "recenter" to fit the trip again
+ * pick:        { start: {lat,lng}, onMove(center) } shows a pin in the middle; moving the map moves the spot
+ */
+export default function MapView({ points = [], path = null, route = false, progress = null, cars = [], approach = false, padding = 70, maxZoom = 16, className = "", interactive = false, pick = null }) {
   const ref = useRef(null);
   const { w, h } = useSize(ref);
   const [loaded, setLoaded] = useState({});
+  // When the user moves the map we keep their view; null = fit the trip automatically
+  const [manual, setManual] = useState(() => (pick && pick.start ? { ...pick.start, z: 17 } : null));
+  const drag = useRef(null);
+  const fitKey = `${points.map((p) => `${p.kind}${p.lat.toFixed(4)}${p.lng.toFixed(4)}`).filter((k) => !k.startsWith("car")).join("|")}|${path ? path.length : 0}`;
+  useEffect(() => { if (!pick) setManual(null); }, [fitKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (pick) setManual((m) => m || { ...(pick.start || DHAKA), z: 17 }); else setManual(null); }, [!!pick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const view = useMemo(() => {
     if (!w || !h) return null;
+    if (manual) {
+      const z = manual.z;
+      const c = project(manual.lat, manual.lng, z);
+      return makeView(z, c.x, c.y, w, h);
+    }
     const pad = Math.min(padding, w * 0.14, h * 0.16); // smaller maps (phones) need less margin
     const fitPts = [...points];
     if (path && path.length) for (let i = 0; i < path.length; i += Math.max(1, Math.floor(path.length / 40))) fitPts.push({ lat: path[i][0], lng: path[i][1] });
@@ -105,19 +146,62 @@ export default function MapView({ points = [], path = null, route = false, progr
     const ps = pts.map((p) => project(p.lat, p.lng, z));
     const cx = (Math.min(...ps.map((p) => p.x)) + Math.max(...ps.map((p) => p.x))) / 2;
     const cy = (Math.min(...ps.map((p) => p.y)) + Math.max(...ps.map((p) => p.y))) / 2;
-    const left = cx - w / 2;
-    const top = cy - h / 2;
-    const tiles = [];
-    const max = 2 ** z;
-    for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + w) / TILE); tx++) {
-      for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + h) / TILE); ty++) {
-        if (ty < 0 || ty >= max) continue;
-        tiles.push({ key: `${z}/${tx}/${ty}`, src: tileUrl(z, ((tx % max) + max) % max, ty), x: tx * TILE - left, y: ty * TILE - top });
-      }
+    return makeView(z, cx, cy, w, h);
+  }, [w, h, points, path, padding, maxZoom, manual]);
+
+  // ---- moving and zooming ----
+  const centerOf = () => view && unproject(view.cx, view.cy, view.z);
+  const zoomBy = (d) => {
+    if (!view) return;
+    const c = centerOf();
+    const next = { ...c, z: Math.max(MIN_Z, Math.min(MAX_Z, view.z + d)) };
+    setManual(next);
+    if (pick) pick.onMove({ lat: next.lat, lng: next.lng });
+  };
+  const onPointerDown = (e) => {
+    if (!interactive || !view || e.button > 0) return;
+    if (e.target.closest && e.target.closest(".map-controls")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const d = drag.current || { pointers: new Map() };
+    d.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    d.start = { cx: view.cx, cy: view.cy, z: view.z };
+    d.origin = { x: e.clientX, y: e.clientY };
+    d.pinch = d.pointers.size === 2 ? dist(d.pointers) : null;
+    d.moved = false;
+    drag.current = d;
+  };
+  const onPointerMove = (e) => {
+    const d = drag.current;
+    if (!d || !d.pointers.has(e.pointerId)) return;
+    d.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (d.pinch && d.pointers.size === 2) {
+      const ratio = dist(d.pointers) / d.pinch;
+      if (ratio > 1.35 || ratio < 0.74) { zoomBy(ratio > 1 ? 1 : -1); d.pinch = dist(d.pointers); }
+      return;
     }
-    const toScreen = (p) => { const q = project(p.lat, p.lng, z); return { x: q.x - left, y: q.y - top }; };
-    return { z, tiles, toScreen };
-  }, [w, h, points, path, padding, maxZoom]);
+    const dx = e.clientX - d.origin.x;
+    const dy = e.clientY - d.origin.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+    const c = unproject(d.start.cx - dx, d.start.cy - dy, d.start.z);
+    d.last = c;
+    setManual({ ...c, z: d.start.z });
+  };
+  const onPointerUp = (e) => {
+    const d = drag.current;
+    if (!d) return;
+    d.pointers.delete(e.pointerId);
+    if (d.pointers.size === 0) {
+      drag.current = null;
+      if (pick && d.moved && d.last) pick.onMove({ lat: d.last.lat, lng: d.last.lng });
+    }
+  };
+  const wheelAt = useRef(0);
+  const onWheel = (e) => {
+    if (!interactive) return;
+    if (Date.now() - wheelAt.current < 250) return;
+    wheelAt.current = Date.now();
+    zoomBy(e.deltaY < 0 ? 1 : -1);
+  };
 
   useEffect(() => setLoaded({}), [view && view.z]);
 
@@ -145,7 +229,8 @@ export default function MapView({ points = [], path = null, route = false, progr
   const car = carPoint && view ? { ...view.toScreen(carPoint), angle: carPoint.heading } : travelled && progress > 0 ? { ...travelled.end, angle: travelled.angle } : null;
 
   return (
-    <div ref={ref} className={`map ${className}`}>
+    <div ref={ref} className={`map ${interactive ? "interactive" : ""} ${className}`}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onWheel={onWheel}>
       {view && (
         <div className={`tiles ${CARTO_KEY ? "" : "osm"}`}>
           {view.tiles.map((t) => (
@@ -182,6 +267,16 @@ export default function MapView({ points = [], path = null, route = false, progr
           })}
           {car && <Car x={car.x} y={car.y} angle={car.angle} />}
         </svg>
+      )}
+      {pick && <div className="pick-pin" aria-hidden="true"><span /></div>}
+      {interactive && (
+        <div className="map-controls">
+          <button type="button" className="icon-btn" aria-label="Zoom in" onClick={() => zoomBy(1)}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg></button>
+          <button type="button" className="icon-btn" aria-label="Zoom out" onClick={() => zoomBy(-1)}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M5 12h14" /></svg></button>
+          {manual && !pick && (
+            <button type="button" className="icon-btn" aria-label="Show whole trip" title="Show whole trip" onClick={() => setManual(null)}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="7" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg></button>
+          )}
+        </div>
       )}
       <div className="attrib">© OpenStreetMap contributors{CARTO_KEY ? " © CARTO" : ""}</div>
     </div>

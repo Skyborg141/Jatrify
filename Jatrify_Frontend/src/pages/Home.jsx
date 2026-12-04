@@ -10,6 +10,7 @@ import { useAuth } from "../auth/AuthProvider";
 import { taka } from "../lib/format";
 import { api, enc } from "../lib/api";
 import useTitle from "../hooks/useTitle";
+import { num, t } from "../lib/i18n";
 
 const SAMPLE = { from: "bracu", to: "gulshan2" };
 
@@ -24,11 +25,11 @@ function BookingCard() {
     <form className="booking" onSubmit={(e) => { e.preventDefault(); navigate(`/ride?from=${enc(encodePlace(from))}&to=${enc(encodePlace(to))}`); }}>
       <div className="stack">
         <div className="trip-inputs">
-          <PlaceInput kind="from" value={from} onChange={setFrom} placeholder="Pickup location" exclude={to} saved={saved} locate />
-          <PlaceInput kind="to" value={to} onChange={setTo} placeholder="Where to?" exclude={from} saved={saved} />
+          <PlaceInput kind="from" value={from} onChange={setFrom} placeholder={t("Pickup location")} exclude={to} saved={saved} locate />
+          <PlaceInput kind="to" value={to} onChange={setTo} placeholder={t("Where to?")} exclude={from} saved={saved} />
         </div>
-        <p className="tiny muted" style={{ marginTop: -4 }}>Search any address in Dhaka, add stops, or schedule for later on the next screen.</p>
-        <button className="btn btn-gold btn-lg btn-block" disabled={!from || !to}>See prices <Icon name="arrowRight" /></button>
+        <p className="tiny muted" style={{ marginTop: -4 }}>{t("Search any address in Dhaka, add stops, or schedule for later on the next screen.")}</p>
+        <button className="btn btn-gold btn-lg btn-block" disabled={!from || !to}>{t("See prices")} <Icon name="arrowRight" /></button>
       </div>
     </form>
   );
@@ -50,13 +51,13 @@ function HeroMap() {
       <div className="float-card" style={{ left: 20, top: 20 }}>
         <div className="ic"><Icon name="car" style={{ color: "var(--gold)", width: 22 }} /></div>
         <div>
-          <div className="bold">Jatrify Go</div>
-          <div className="tiny muted">Driver arriving in 4 min</div>
+          <div className="bold">{t("Jatrify Go")}</div>
+          <div className="tiny muted">{t("Driver arriving in 4 min")}</div>
         </div>
       </div>
       <div className="float-card" style={{ right: 20, bottom: 36, animationDelay: "1.2s" }}>
         <div>
-          <div className="tiny muted">BRAC University → Gulshan 2</div>
+          <div className="tiny muted">{t("BRAC University → Gulshan 2")}</div>
           <div className="row" style={{ gap: 8 }}><span className="bold" style={{ fontSize: 20 }}>{taka(q.fare)}</span><span className="tiny muted">· {q.km} km · upfront fare</span></div>
         </div>
       </div>
@@ -75,9 +76,9 @@ export default function Home() {
       <section className="hero">
         <div className="container hero-grid">
           <div className="fade-in">
-            <span className="eyebrow"><Icon name="sparkle" size={14} />Rides across Dhaka</span>
-            <h1 style={{ marginTop: 14 }}>Go anywhere.<span className="gold">Pay what you see.</span></h1>
-            <p className="hero-sub">Book a motorbike, CNG, car or van in seconds. Your fare is fixed before you ride, so there's no bargaining and no surprises.</p>
+            <span className="eyebrow"><Icon name="sparkle" size={14} />{t("Rides across Dhaka")}</span>
+            <h1 style={{ marginTop: 14 }}>{t("Go anywhere.")}<span className="gold">{t("Pay what you see.")}</span></h1>
+            <p className="hero-sub">{t("Book a motorbike, CNG, car or van in seconds. Your fare is fixed before you ride, so there's no bargaining and no surprises.")}</p>
             <BookingCard />
           </div>
           <div className="fade-in" style={{ animationDelay: ".1s" }}><HeroMap /></div>
@@ -88,18 +89,18 @@ export default function Home() {
         <div className="container">
           <div className="section-head">
             <div>
-              <span className="eyebrow">Ride options</span>
-              <h2 style={{ marginTop: 8 }}>A ride for every trip</h2>
+              <span className="eyebrow">{t("Ride options")}</span>
+              <h2 style={{ marginTop: 8 }}>{t("A ride for every trip")}</h2>
             </div>
-            <p className="muted hide-sm" style={{ maxWidth: 360 }}>Sample fares for Dhanmondi 27 → Gulshan 1 ({sampleKm} km).</p>
+            <p className="muted hide-sm" style={{ maxWidth: 360 }}>{t("Sample fares for Dhanmondi 27 → Gulshan 1 ({n} km).", { n: sampleKm })}</p>
           </div>
           <div className="grid types-grid">
-            {rideTypes.map((t) => (
-              <Link to="/ride" key={t.id} className="type-card">
-                <div className="art"><VehicleArt type={t.id} /></div>
-                <div className="row between"><b style={{ fontSize: 17 }}>{t.short}</b><span className="tiny muted row" style={{ gap: 4 }}><Icon name="user" size={13} />{t.seats}</span></div>
-                <div className="small muted">{t.blurb}</div>
-                <div className="small" style={{ marginTop: 6 }}>from <b>{taka(quote(t.id, sampleKm).fare)}</b></div>
+            {rideTypes.map((rt) => (
+              <Link to="/ride" key={rt.id} className="type-card">
+                <div className="art"><VehicleArt type={rt.id} /></div>
+                <div className="row between"><b style={{ fontSize: 17 }}>{t(rt.short)}</b><span className="tiny muted row" style={{ gap: 4 }}><Icon name="user" size={13} />{num(rt.seats)}</span></div>
+                <div className="small muted">{t(rt.blurb)}</div>
+                <div className="small" style={{ marginTop: 6 }}>{t("from")} <b>{taka(quote(rt.id, sampleKm).fare)}</b></div>
               </Link>
             ))}
           </div>
@@ -110,31 +111,31 @@ export default function Home() {
         <div className="container split">
           <div className="cta-panel light" id="drive">
             <div>
-              <span className="eyebrow" style={{ color: "#a16207" }}>Drive</span>
-              <h3 style={{ marginTop: 10 }}>Drive when you want.<br />Earn on every trip.</h3>
+              <span className="eyebrow" style={{ color: "#a16207" }}>{t("Drive")}</span>
+              <h3 style={{ marginTop: 10 }}>{t("Drive when you want.")}<br />{t("Earn on every trip.")}</h3>
               <ul>
-                <li><Icon name="checkCircle" />Apply to drive an approved vehicle from a local fleet</li>
-                <li><Icon name="checkCircle" />Go online with one tap and accept nearby requests</li>
-                <li><Icon name="checkCircle" />See every trip and your earnings in your dashboard</li>
+                <li><Icon name="checkCircle" />{t("Apply to drive an approved vehicle from a local fleet")}</li>
+                <li><Icon name="checkCircle" />{t("Go online with one tap and accept nearby requests")}</li>
+                <li><Icon name="checkCircle" />{t("See every trip and your earnings in your dashboard")}</li>
               </ul>
             </div>
             <div className="row wrap">
-              <Link to="/signup?role=driver" className="btn btn-lg" style={{ background: "#0a0a0b", color: "#fff" }}>Become a driver</Link>
+              <Link to="/signup?role=driver" className="btn btn-lg" style={{ background: "#0a0a0b", color: "#fff" }}>{t("Become a driver")}</Link>
             </div>
             <div className="cta-art"><VehicleArt type="moto" /></div>
           </div>
           <div className="cta-panel goldbg" id="fleet">
             <div>
-              <span className="eyebrow" style={{ color: "var(--gold-ink)" }}>Fleet owners</span>
-              <h3 style={{ marginTop: 10 }}>Put your vehicles to work.</h3>
+              <span className="eyebrow" style={{ color: "var(--gold-ink)" }}>{t("Fleet owners")}</span>
+              <h3 style={{ marginTop: 10 }}>{t("Put your vehicles to work.")}</h3>
               <ul>
-                <li><Icon name="checkCircle" />List cars, CNGs, bikes and vans for approval</li>
-                <li><Icon name="checkCircle" />Review driver applications and choose who drives</li>
-                <li><Icon name="checkCircle" />Track trips, earnings and vehicle condition reports</li>
+                <li><Icon name="checkCircle" />{t("List cars, CNGs, bikes and vans for approval")}</li>
+                <li><Icon name="checkCircle" />{t("Review driver applications and choose who drives")}</li>
+                <li><Icon name="checkCircle" />{t("Track trips, earnings and vehicle condition reports")}</li>
               </ul>
             </div>
             <div className="row wrap">
-              <Link to="/signup?role=owner" className="btn btn-lg" style={{ background: "#0a0a0b", color: "#fff" }}>Add your fleet</Link>
+              <Link to="/signup?role=owner" className="btn btn-lg" style={{ background: "#0a0a0b", color: "#fff" }}>{t("Add your fleet")}</Link>
             </div>
             <div className="cta-art"><VehicleArt type="xl" /></div>
           </div>
@@ -145,8 +146,8 @@ export default function Home() {
         <div className="container">
           <div className="section-head">
             <div>
-              <span className="eyebrow">Safety & trust</span>
-              <h2 style={{ marginTop: 8 }}>Built for peace of mind</h2>
+              <span className="eyebrow">{t("Safety & trust")}</span>
+              <h2 style={{ marginTop: 8 }}>{t("Built for peace of mind")}</h2>
             </div>
           </div>
           <div className="grid four">
@@ -173,9 +174,9 @@ export default function Home() {
       <section className="stats-band">
         <div className="container">
           <div className="grid three center">
-            <div><div className="big-num">{stats ? stats.trips : "—"}</div><div className="muted">trips completed</div></div>
-            <div><div className="big-num">{stats ? stats.drivers : "—"}</div><div className="muted">drivers signed up</div></div>
-            <div><div className="big-num">{stats ? stats.vehicles : "—"}</div><div className="muted">approved vehicles</div></div>
+            <div><div className="big-num">{stats ? stats.trips : "—"}</div><div className="muted">{t("trips completed")}</div></div>
+            <div><div className="big-num">{stats ? stats.drivers : "—"}</div><div className="muted">{t("drivers signed up")}</div></div>
+            <div><div className="big-num">{stats ? stats.vehicles : "—"}</div><div className="muted">{t("approved vehicles")}</div></div>
           </div>
         </div>
       </section>
@@ -183,8 +184,8 @@ export default function Home() {
       <section className="section">
         <div className="container split" style={{ alignItems: "center" }}>
           <div>
-            <span className="eyebrow">How it works</span>
-            <h2 style={{ marginTop: 8, fontSize: "clamp(28px,3.4vw,42px)", fontWeight: 800 }}>From request to drop-off in four steps</h2>
+            <span className="eyebrow">{t("How it works")}</span>
+            <h2 style={{ marginTop: 8, fontSize: "clamp(28px,3.4vw,42px)", fontWeight: 800 }}>{t("From request to drop-off in four steps")}</h2>
           </div>
           <div className="steps-list">
             {[
@@ -195,7 +196,7 @@ export default function Home() {
             ].map(([t, d], i) => (
               <div key={t}><span className="n">{i + 1}</span><div><b>{t}</b><p className="small muted">{d}</p></div></div>
             ))}
-            <Link to="/ride" className="btn btn-gold btn-lg" style={{ marginTop: 8, justifySelf: "start" }}>Book your first ride <Icon name="arrowRight" /></Link>
+            <Link to="/ride" className="btn btn-gold btn-lg" style={{ marginTop: 8, justifySelf: "start" }}>{t("Book your first ride")} <Icon name="arrowRight" /></Link>
           </div>
         </div>
       </section>

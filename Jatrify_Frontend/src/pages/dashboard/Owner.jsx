@@ -8,7 +8,7 @@ import { dateTime, taka, timeAgo, plural } from "../../lib/format";
 import { rideTypes, typesById } from "../../lib/pricing";
 import useTitle from "../../hooks/useTitle";
 import { PageHead } from "./DashboardLayout";
-import { conditionBadge } from "./Driver";
+import { conditionBadge, DocPhoto, DocUpload } from "./Driver";
 
 // ---------------------------------------------------------------------------
 // Fleet: vehicles
@@ -16,6 +16,7 @@ import { conditionBadge } from "./Driver";
 function AddVehicle({ onClose, onDone }) {
   const { user } = useAuth();
   const [form, setForm] = useState({ type: "go", model: "", plate: "", color: "", year: "" });
+  const [regDoc, setRegDoc] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -23,7 +24,7 @@ function AddVehicle({ onClose, onDone }) {
     <Modal title="Add a vehicle" onClose={onClose} width={600}>
       <form className="stack lg" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setError("");
-        try { await api("/vehicles", { method: "POST", body: { ownerEmail: user.email, ...form } }); onDone(); onClose(); }
+        try { await api("/vehicles", { method: "POST", body: { ownerEmail: user.email, ...form, registrationDocId: regDoc ? regDoc._id : undefined } }); onDone(); onClose(); }
         catch (err) { setError(err.message); }
         setBusy(false);
       }}>
@@ -48,6 +49,10 @@ function AddVehicle({ onClose, onDone }) {
             <input id="vcolor" className="input" value={form.color} onChange={set("color")} placeholder="White" /></div>
           <div className="field"><label className="label" htmlFor="vyear">Year</label>
             <input id="vyear" className="input" type="number" min="1990" max="2030" value={form.year} onChange={set("year")} placeholder="2019" /></div>
+        </div>
+        <div className="row wrap" style={{ gap: 10 }}>
+          <DocUpload kind="registration" label={regDoc ? "Replace registration photo" : "Add registration paper photo"} className="btn btn-outline btn-sm" onDone={setRegDoc} />
+          {regDoc ? <span className="small" style={{ color: "var(--green)" }}><Icon name="checkCircle" size={15} style={{ verticalAlign: "-3px" }} /> Photo added</span> : <span className="tiny muted">Optional, but it speeds up approval.</span>}
         </div>
         <div className="panel small text-2"><Icon name="info" size={16} style={{ color: "var(--gold)", verticalAlign: "-3px", marginRight: 6 }} />The Jatrify team reviews every vehicle. Once approved, drivers can apply to drive it.</div>
         <FormError error={error} />
@@ -185,7 +190,7 @@ export function FleetDrivers() {
               </div>
               <div>
                 <div className="info-row"><span>Wants to drive</span><span>{a.vehicle.model} · <span className="mono small">{a.vehicle.plate}</span></span></div>
-                <div className="info-row"><span>Licence</span><span className="mono">{a.licenseNo}</span></div>
+                <div className="info-row"><span>Licence</span><span className="row" style={{ gap: 10 }}><span className="mono">{a.licenseNo}</span>{a.licenceDocId && <DocPhoto id={a.licenceDocId} label="View licence" />}</span></div>
                 <div className="info-row"><span>Experience</span><span>{a.experienceYears} year{a.experienceYears === 1 ? "" : "s"}</span></div>
               </div>
               {a.note && <p className="small text-2 panel">“{a.note}”</p>}
