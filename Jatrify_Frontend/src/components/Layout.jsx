@@ -6,6 +6,7 @@ import { useAuth } from "../auth/AuthProvider";
 import { roleLabel } from "../lib/format";
 import { AccountBanners, NotificationBell } from "./AccountBits";
 import { LangSwitch, t } from "../lib/i18n";
+import { ThemeSwitch } from "../lib/theme";
 
 export function Brand() {
   return (
@@ -43,7 +44,9 @@ function UserMenu() {
           <Link to="/dashboard"><Icon name="grid" />{t("Dashboard")}</Link>
           <Link to="/ride"><Icon name="car" />{t("Book a ride")}</Link>
           <Link to="/dashboard/profile"><Icon name="user" />{t("Profile")}</Link>
-          <Link to="/dashboard/help"><Icon name="lifebuoy" />{t("Help")}</Link>
+          <Link to="/dashboard/plus"><Icon name="gem" />{t("Jatrify Plus")}</Link>
+              <Link to="/dashboard/groups"><Icon name="users" />{t("Family & business")}</Link>
+              <Link to="/dashboard/help"><Icon name="lifebuoy" />{t("Help")}</Link>
           <hr className="divider" />
           <button onClick={async () => { await logout(); navigate("/"); }}><Icon name="logout" />{t("Log out")}</button>
         </div>
@@ -68,7 +71,7 @@ export function Navbar() {
           <Link to="/#safety">{t("Safety")}</Link>
         </nav>
         <div className="nav-right">
-          <LangSwitch className="hide-sm" />
+          <LangSwitch className="hide-sm" /><ThemeSwitch className="icon-btn theme-btn hide-sm" />
           {!loading && !user && (
             <>
               <Link to="/login" className="btn btn-ghost btn-sm hide-sm">{t("Log in")}</Link>
@@ -91,7 +94,7 @@ export function Navbar() {
           <Link to="/#drive">{t("Drive")}</Link>
           <Link to="/#fleet">{t("Fleet")}</Link>
           {user ? <Link to="/dashboard">{t("Dashboard")}</Link> : <Link to="/login">{t("Log in")}</Link>}
-          <div style={{ padding: "10px 0" }}><LangSwitch /></div>
+          <div className="row" style={{ padding: "10px 0", gap: 10 }}><LangSwitch /><ThemeSwitch /></div>
         </div>
       )}
     </header>

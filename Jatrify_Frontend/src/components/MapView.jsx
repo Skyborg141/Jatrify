@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getLang } from "../lib/i18n";
+import { getTheme } from "../lib/theme";
 
 // A light map: dark map tiles with our own SVG markers and route on top. No map library needed.
 // Everything is placed with the same Web Mercator projection the tiles use, so markers and
@@ -15,7 +16,7 @@ const esriOn = () => !!ESRI_KEY && getLang() !== "bn";
 // Esri serves 512 px tiles, so its level is one lower than the 256 px zoom
 const tileSource = () => (esriOn()
   ? { size: 512, dz: 1, cls: "", attrib: "© Esri, TomTom, Garmin, © OpenStreetMap contributors",
-    url: (z, x, y) => `https://static-map-tiles-api.arcgis.com/arcgis/rest/services/static-basemap-tiles-service/v1/arcgis/dark-gray/static/tile/${z}/${y}/${x}?language=en&token=${encodeURIComponent(ESRI_KEY)}` }
+    url: (z, x, y) => `https://static-map-tiles-api.arcgis.com/arcgis/rest/services/static-basemap-tiles-service/v1/arcgis/${getTheme() === "light" ? "light-gray" : "dark-gray"}/static/tile/${z}/${y}/${x}?language=en&token=${encodeURIComponent(ESRI_KEY)}` }
   : { size: 256, dz: 0, cls: "osm", attrib: "© OpenStreetMap contributors",
     url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png` });
 const DHAKA = { lat: 23.7808, lng: 90.4074 };
@@ -32,7 +33,7 @@ function unproject(x, y, z) {
   const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / scale))) * 180) / Math.PI;
   return { lat, lng };
 }
-const MIN_Z = 10;
+const MIN_Z = 6; // low enough to show a whole intercity trip
 const MAX_Z = 18;
 
 function useSize(ref) {
@@ -149,7 +150,7 @@ export default function MapView({ points = [], path = null, route = false, progr
     if (path && path.length) for (let i = 0; i < path.length; i += Math.max(1, Math.floor(path.length / 40))) fitPts.push({ lat: path[i][0], lng: path[i][1] });
     const pts = fitPts.length ? fitPts : [DHAKA];
     let z = fitPts.length > 1 ? maxZoom : fitPts.length ? 15 : 12;
-    for (; z > 10 && fitPts.length > 1; z--) {
+    for (; z > MIN_Z && fitPts.length > 1; z--) {
       const ps = pts.map((p) => project(p.lat, p.lng, z));
       const spanX = Math.max(...ps.map((p) => p.x)) - Math.min(...ps.map((p) => p.x));
       const spanY = Math.max(...ps.map((p) => p.y)) - Math.min(...ps.map((p) => p.y));

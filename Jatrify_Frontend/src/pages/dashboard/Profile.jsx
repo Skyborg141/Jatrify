@@ -5,6 +5,7 @@ import { Avatar, FormError, Spinner, useToast } from "../../components/ui";
 import { useAuth } from "../../auth/AuthProvider";
 import { dateTime, roleLabel, taka } from "../../lib/format";
 import { LangSwitch, t } from "../../lib/i18n";
+import { ThemeSwitch } from "../../lib/theme";
 import { api, enc } from "../../lib/api";
 import { InstallCard, NotificationsCard } from "../../components/AccountBits";
 import useTitle from "../../hooks/useTitle";
@@ -57,24 +58,52 @@ function ReferralCard() {
   );
 }
 
+function GiftRedeem() {
+  const { user, refreshProfile } = useAuth();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!open) return <button className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setOpen(true)}><Icon name="gift" size={16} />{t("Redeem a gift card")}</button>;
+  return (
+    <form className="stack sm" onSubmit={async (e) => {
+      e.preventDefault(); setBusy(true); setError("");
+      try { const r = await api("/gifts/redeem", { method: "POST", body: { email: user.email, code } }); await refreshProfile(); toast.success(t("{amount} added to your wallet", { amount: taka(r.amount) })); setOpen(false); setCode(""); }
+      catch (err) { setError(err.message); }
+      setBusy(false);
+    }}>
+      <div className="row">
+        <input className="input mono grow" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder={t("GIFT-XXXX-XXXX")} aria-label={t("Gift code")} maxLength={20} autoFocus />
+        <button className="btn btn-outline" disabled={busy || code.length < 5}>{busy ? <Spinner /> : t("Redeem")}</button>
+      </div>
+      <FormError error={error} />
+    </form>
+  );
+}
+
 function WalletCard() {
   const { profile } = useAuth();
-  if (!profile.credit && !profile.owedFee) return null;
+  const plus = profile.plusUntil && new Date(profile.plusUntil).getTime() > Date.now();
   return (
     <div className="card stack sm">
       <b>{t("Wallet")}</b>
+      {!profile.credit && !profile.owedFee && <span className="small muted">{t("No credit yet. Gift cards and referrals add credit here.")}</span>}
+      {plus && <div className="info-row"><span className="row" style={{ gap: 6 }}><Icon name="gem" size={15} style={{ color: "#a78bfa" }} />{t("Jatrify Plus")}</span><span className="small">{t("until {date}", { date: profile.plusUntil.slice(0, 10) })}</span></div>}
       {profile.credit > 0 && <div className="info-row"><span>{t("Jatrify credit")}</span><b style={{ color: "var(--green)" }}>{taka(profile.credit)}</b></div>}
       {profile.owedFee > 0 && <div className="info-row"><span>{t("Fee added to your next trip")}</span><b style={{ color: "var(--amber)" }}>{taka(profile.owedFee)}</b></div>}
-      <span className="tiny muted">{t("Credit comes off your next fares automatically. You can switch it off when booking.")}</span>
+      {profile.credit > 0 && <span className="tiny muted">{t("Credit comes off your next fares automatically. You can switch it off when booking.")}</span>}
+      <GiftRedeem />
     </div>
   );
 }
 
 function LanguageCard() {
   return (
-    <div className="card row between">
-      <div><b>{t("Language")}</b><div className="tiny muted">{t("Rider and driver screens")}</div></div>
-      <LangSwitch />
+    <div className="card stack sm">
+      <div className="row between"><div><b>{t("Language")}</b><div className="tiny muted">{t("Every screen in Jatrify")}</div></div><LangSwitch /></div>
+      <hr className="divider" />
+      <div className="row between"><div><b>{t("Appearance")}</b><div className="tiny muted">{t("Dark or light mode on this device")}</div></div><ThemeSwitch /></div>
     </div>
   );
 }

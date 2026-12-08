@@ -53,6 +53,31 @@ function ReceiptModal({ ride, onClose }) {
   );
 }
 
+// Tip a driver after the trip (once, within 7 days)
+function TipLater({ ride, onClose, onDone }) {
+  const { user } = useAuth();
+  const [tip, setTip] = useState(50);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const first = ride.driverName?.split(" ")[0];
+  return (
+    <Modal title={t("Add a tip for {name}?", { name: first })} onClose={onClose} width={420}>
+      <div className="stack">
+        <p className="small muted">{ride.pickup.name} → {destLabel(ride)} · {dateTime(ride.createdAt)}</p>
+        <div className="chips">{[20, 50, 100, 200].map((x) => <button key={x} type="button" className={`chip ${tip === x ? "active" : ""}`} onClick={() => setTip(x)}>{taka(x)}</button>)}</div>
+        <span className="tiny muted">{t("100% goes to {name}. Hand it over in cash or send it by bKash.", { name: first })}</span>
+        <FormError error={error} />
+        <button className="btn btn-gold btn-lg" disabled={busy} onClick={async () => {
+          setBusy(true); setError("");
+          try { await api(`/rides/${ride._id}/tip`, { method: "PATCH", body: { riderEmail: user.email, tip } }); onDone(tip); }
+          catch (err) { setError(err.message); }
+          setBusy(false);
+        }}>{busy ? <Spinner /> : t("Send {amount} tip", { amount: taka(tip) })}</button>
+      </div>
+    </Modal>
+  );
+}
+
 // Rides other people invited you to split (bKash)
 function Splits({ onChanged }) {
   const { user } = useAuth();
@@ -117,6 +142,7 @@ function Splits({ onChanged }) {
 // A rider's trips (every role can book rides, so every role has this page)
 export default function Trips() {
   useTitle(t("My trips"));
+  const [tipping, setTipping] = useState(null);
   const { user } = useAuth();
   const toast = useToast();
   const [rides, setRides] = useState(null);
@@ -176,8 +202,9 @@ export default function Trips() {
                   <span className="small bold">{taka(r.fare)}</span>
                 </div>
                 <RouteMini pickup={r.pickup.name} dropoff={destLabel(r)} stops={(r.stops || []).map((s) => s.name)} />
+                {r.mode && r.mode !== "ride" && <div><ModeBadge ride={r} /></div>}
                 <div className="row between">
-                  <span className="tiny muted">{r.typeName} · {r.paymentMethod === "bkash" ? "bKash" : t("Cash")} · {t("driver search starts 10 min before")}</span>
+                  <span className="tiny muted">{r.typeName} · {r.group ? r.group.name : r.paymentMethod === "bkash" ? "bKash" : t("Cash")} · {t("driver search starts 10 min before")}</span>
                   <button className="btn btn-ghost btn-sm" onClick={() => setCancelling(r)}>{t("Cancel")}</button>
                 </div>
               </div>
@@ -204,9 +231,10 @@ export default function Trips() {
                   <td>{r.driverName ? <div className="row" style={{ gap: 8 }}><Avatar name={r.driverName} photo={r.driverPhoto} size="sm" /><span className="small">{r.driverName}</span></div> : <span className="muted small">—</span>}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
                     <b>{taka(r.fare)}</b>
-                    <div className="tiny muted">{r.paymentMethod === "bkash" ? "bKash" : t("Cash")}{r.promoCode ? ` · ${r.promoCode}` : ""}{r.tip ? ` · +${taka(r.tip)} ${t("tip")}` : ""}{r.cancelFee ? ` · ${t("fee")} ${taka(r.cancelFee)}` : ""}</div>
+                    <div className="tiny muted">{r.billedTo || r.group?.name || (r.paymentMethod === "bkash" ? "bKash" : t("Cash"))}{r.promoCode ? ` · ${r.promoCode}` : ""}{r.tip ? ` · +${taka(r.tip)} ${t("tip")}` : ""}{r.cancelFee ? ` · ${t("fee")} ${taka(r.cancelFee)}` : ""}</div>
                     <div className="row" style={{ gap: 10 }}>
                       {r.status === "completed" && <button className="link-btn tiny" style={{ fontSize: 12 }} onClick={() => setReceipt(r)}>{t("Receipt")}</button>}
+                      {r.status === "completed" && r.paid && !r.tip && r.driverEmail && Date.now() - new Date(r.completedAt).getTime() < 7 * 864e5 && <button className="link-btn tiny" style={{ fontSize: 12 }} onClick={() => setTipping(r)}>{t("Add tip")}</button>}
                       <Link className="link-btn tiny" style={{ fontSize: 12 }} to={`/dashboard/help?ride=${r._id}`}>{t("Help")}</Link>
                     </div>
                   </td>
@@ -224,6 +252,7 @@ export default function Trips() {
       )}
       {rating && <RateModal ride={rating} onClose={() => setRating(null)} onDone={() => { toast.success(t("Thanks for the feedback!")); load(); }} />}
       {receipt && <ReceiptModal ride={receipt} onClose={() => setReceipt(null)} />}
+      {tipping && <TipLater ride={tipping} onClose={() => setTipping(null)} onDone={(x) => { toast.success(t("Thanks! {name} will see your {tip} tip.", { name: tipping.driverName.split(" ")[0], tip: taka(x) })); setTipping(null); load(); }} />}
       {cancelling && (
         <Confirm title={t("Cancel this scheduled ride?")} danger confirmLabel={t("Cancel ride")} onClose={() => setCancelling(null)}
           message={`${whenLabel(cancelling.scheduledFor)} · ${cancelling.pickup.name} → ${cancelling.dropoff.name}. ${t("There's no fee for cancelling.")}`}

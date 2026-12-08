@@ -1,5 +1,6 @@
 import { RouterProvider, createBrowserRouter } from "react-router-dom";
 import { LangProvider, useLang } from "./lib/i18n";
+import { ThemeProvider, useTheme } from "./lib/theme";
 import AuthProvider from "./auth/AuthProvider";
 import { ToastProvider } from "./components/ui";
 import { PublicLayout, RequireAuth, RequireRole } from "./components/Layout";
@@ -12,8 +13,9 @@ import Trips from "./pages/dashboard/Trips";
 import Profile from "./pages/dashboard/Profile";
 import { Drive, DriverVehicle, Earnings } from "./pages/dashboard/Driver";
 import { Fleet, FleetDrivers, FleetReports, FleetTrips } from "./pages/dashboard/Owner";
-import { AdminOverview, Approvals, Users, AllRides, Promos, SafetyAlerts, Payouts, LiveMap } from "./pages/dashboard/Admin";
+import { AdminOverview, Approvals, Users, AllRides, Promos, SafetyAlerts, Payouts, LiveMap, Licences, Bonuses, GiftCards } from "./pages/dashboard/Admin";
 import { Help, Support } from "./pages/dashboard/Help";
+import { Plus, Groups } from "./pages/dashboard/Accounts";
 import ShareTrip from "./pages/ShareTrip";
 
 const only = (roles, el) => <RequireRole roles={roles}>{el}</RequireRole>;
@@ -55,7 +57,12 @@ const router = createBrowserRouter([
           { path: "support", element: only(["admin"], <Support />) },
           { path: "payouts", element: only(["admin"], <Payouts />) },
           { path: "live", element: only(["admin"], <LiveMap />) },
+          { path: "licences", element: only(["admin"], <Licences />) },
+          { path: "bonuses", element: only(["admin"], <Bonuses />) },
+          { path: "gifts", element: only(["admin"], <GiftCards />) },
           { path: "help", element: <Help /> },
+          { path: "plus", element: <Plus /> },
+          { path: "groups", element: <Groups /> },
         ],
       },
       { path: "/trip/:token", element: <ShareTrip /> },
@@ -67,11 +74,13 @@ const router = createBrowserRouter([
 // Switching language redraws every page in the new language
 function Routes() {
   const { lang } = useLang();
-  return <RouterProvider key={lang} router={router} />;
+  const { theme } = useTheme();
+  return <RouterProvider key={`${lang}-${theme}`} router={router} />;
 }
 
 export default function App() {
   return (
+    <ThemeProvider>
     <LangProvider>
       <ToastProvider>
         <AuthProvider>
@@ -79,5 +88,6 @@ export default function App() {
         </AuthProvider>
       </ToastProvider>
     </LangProvider>
+    </ThemeProvider>
   );
 }

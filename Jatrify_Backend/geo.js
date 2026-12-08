@@ -44,15 +44,28 @@ function thin(coords, max = 220) {
 }
 
 const cache = new Map();
-async function getRoute(points) {
-  const key = points.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(";");
+// Toll roads inside Dhaka (cars only; motorbikes and CNGs aren't allowed on them)
+const TOLL_ROADS = [{ match: /expressway|এক্সপ্রেসওয়ে|উড়াল মহাসড়ক/i, name: "Dhaka Elevated Expressway", fee: 80 }];
+function tollsOn(route) {
+  const found = [];
+  for (const leg of route.legs || []) for (const st of leg.steps || []) {
+    const label = `${st.name || ""} ${st.ref || ""}`;
+    for (const t of TOLL_ROADS) if (st.distance > 300 && t.match.test(label) && !found.some((f) => f.name === t.name)) found.push({ name: t.name, fee: t.fee });
+  }
+  return found;
+}
+
+async function getRoute(points, opts = {}) {
+  const key = points.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(";") + (opts.avoidTolls ? ";notoll" : "");
   if (cache.has(key)) return cache.get(key);
   let result = null;
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     const coords = points.map((p) => `${p.lng},${p.lat}`).join(";");
-    const res = await fetch(`${OSRM_URL}/route/v1/driving/${coords}?overview=full&geometries=geojson`, { signal: ctrl.signal });
+    const ask = (extra) => fetch(`${OSRM_URL}/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true${extra}`, { signal: ctrl.signal });
+    let res = await ask(opts.avoidTolls ? "&exclude=toll" : "");
+    if (!res.ok && opts.avoidTolls) res = await ask(""); // routing server can't avoid tolls: use the normal route
     clearTimeout(timer);
     const data = res.ok ? await res.json() : null;
     const r = data && data.code === "Ok" && data.routes && data.routes[0];
@@ -61,13 +74,14 @@ async function getRoute(points) {
         km: Math.round((r.distance / 1000) * 10) / 10,
         coords: thin(r.geometry.coordinates.map(([lng, lat]) => [Math.round(lat * 1e5) / 1e5, Math.round(lng * 1e5) / 1e5])),
         source: "road",
+        tolls: tollsOn(r),
       };
     }
   } catch (e) { /* network problem: use the estimate below */ }
   if (!result) {
     let km = 0;
     for (let i = 1; i < points.length; i++) km += straightKm(points[i - 1], points[i]);
-    result = { km: Math.round(km * 1.35 * 10) / 10, coords: points.map((p) => [p.lat, p.lng]), source: "estimate" };
+    result = { km: Math.round(km * 1.35 * 10) / 10, coords: points.map((p) => [p.lat, p.lng]), source: "estimate", tolls: [] };
   }
   if (result.source === "road") {
     cache.set(key, result);

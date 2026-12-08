@@ -197,8 +197,8 @@ export default function Home() {
               ["Pick a ride", "Compare Moto, CNG, Go, Premier and XL with fixed prices."],
               ["Meet your driver", "Watch them come to you live on the map, with their name, vehicle and number plate."],
               ["Pay and rate", "Pay cash or bKash at the end, rate your trip and add a tip if you like."],
-            ].map(([t, d], i) => (
-              <div key={t}><span className="n">{i + 1}</span><div><b>{t}</b><p className="small muted">{d}</p></div></div>
+            ].map(([ti, d], i) => (
+              <div key={ti}><span className="n">{i + 1}</span><div><b>{t(ti)}</b><p className="small muted">{t(d)}</p></div></div>
             ))}
             <Link to="/ride" className="btn btn-gold btn-lg" style={{ marginTop: 8, justifySelf: "start" }}>{t("Book your first ride")} <Icon name="arrowRight" /></Link>
           </div>

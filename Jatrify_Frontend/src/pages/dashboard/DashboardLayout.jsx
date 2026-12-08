@@ -9,10 +9,10 @@ import usePoll from "../../hooks/usePoll";
 import { t } from "../../lib/i18n";
 
 const MENUS = {
-  rider: [["trips", "list", "My trips"], ["/ride", "car", "Book a ride"], ["help", "lifebuoy", "Help", "help"]],
+  rider: [["trips", "list", "My trips"], ["/ride", "car", "Book a ride"], ["plus", "gem", "Jatrify Plus"], ["groups", "users", "Family & business"], ["help", "lifebuoy", "Help", "help"]],
   driver: [["drive", "steering", "Drive"], ["vehicle", "car", "My vehicle"], ["earnings", "wallet", "Earnings"], ["trips", "list", "Trips I took"], ["help", "lifebuoy", "Help", "help"]],
   owner: [["fleet", "fleet", "Fleet"], ["drivers", "users", "Drivers", "apps"], ["reports", "clipboard", "Vehicle reports"], ["fleet-trips", "chart", "Trips & earnings"], ["help", "lifebuoy", "Help", "help"]],
-  admin: [["admin", "grid", "Overview"], ["live", "map", "Live map"], ["approvals", "shield", "Approvals", "vehicles"], ["safety", "siren", "Safety alerts", "incidents"], ["support", "lifebuoy", "Support", "tickets"], ["users", "users", "Users"], ["rides", "route", "All rides"], ["payouts", "wallet", "Payouts"], ["promos", "tag", "Promo codes"]],
+  admin: [["admin", "grid", "Overview"], ["live", "map", "Live map"], ["approvals", "shield", "Approvals", "vehicles"], ["safety", "siren", "Safety alerts", "incidents"], ["support", "lifebuoy", "Support", "tickets"], ["users", "users", "Users"], ["rides", "route", "All rides"], ["licences", "card", "Licences", "licences"], ["payouts", "wallet", "Payouts"], ["bonuses", "trophy", "Bonuses"], ["promos", "tag", "Promo codes"], ["gifts", "ticket", "Gift cards"]],
 };
 export const HOME = { rider: "trips", driver: "drive", owner: "fleet", admin: "admin" };
 
@@ -22,12 +22,12 @@ function Sidebar() {
   usePoll(async () => {
     try {
       if (role === "owner") { const s = await api(`/stats/owner/${enc(user.email)}`); setCounts((c) => ({ ...c, apps: s.pendingApplications })); }
-      if (role === "admin") { const s = await api(`/stats/admin?admin=${enc(user.email)}`); setCounts({ vehicles: s.pendingVehicles, incidents: s.openIncidents, tickets: s.openTickets }); }
+      if (role === "admin") { const s = await api(`/stats/admin?admin=${enc(user.email)}`); setCounts({ vehicles: s.pendingVehicles, incidents: s.openIncidents, tickets: s.openTickets, licences: s.pendingLicences }); }
       else { const l = await api(`/tickets?email=${enc(user.email)}`); setCounts((c) => ({ ...c, help: l.filter((x) => x.userUnread).length })); }
     } catch { /* counts are optional */ }
   }, 20000, !!role && !!user, [role]);
 
-  const items = [...(MENUS[role] || []), ["profile", "settings", "Profile"]].map(([a, b, label, c]) => [a, b, role === "admin" ? label : t(label), c]);
+  const items = [...(MENUS[role] || []), ["profile", "settings", "Profile"]].map(([a, b, label, c]) => [a, b, t(label), c]);
   return (
     <aside className="sidebar">
       <div className="side-profile">

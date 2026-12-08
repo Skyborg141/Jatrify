@@ -34,23 +34,23 @@ function RefundBox({ ticket, onDone }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  if (!open) return <button type="button" className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setOpen(true)}><Icon name="wallet" size={16} />Refund as Jatrify credit</button>;
+  if (!open) return <button type="button" className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setOpen(true)}><Icon name="wallet" size={16} />{t("Refund as Jatrify credit")}</button>;
   return (
     <form className="panel stack sm" onSubmit={async (e) => {
       e.preventDefault(); setBusy(true); setError("");
       try {
         await api("/admin/refund", { method: "POST", body: { admin: user.email, payee: ticket.email, amount: Number(amount), note, ticketId: ticket._id, rideId: ticket.rideId || undefined } });
-        toast.success(`৳${amount} credit added`, `${ticket.name} has been told.`); setOpen(false); onDone();
+        toast.success(t("{amount} credit added", { amount: taka(amount) }), t("{name} has been told.", { name: ticket.name })); setOpen(false); onDone();
       } catch (err) { setError(err.message); }
       setBusy(false);
     }}>
       <b className="small">Refund {ticket.name} as Jatrify credit</b>
       <div className="row">
-        <input className="input" style={{ maxWidth: 130 }} type="number" min="1" max="5000" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="৳" aria-label="Amount" required />
-        <input className="input grow" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason (shown to the user)" maxLength={200} aria-label="Reason" />
+        <input className="input" style={{ maxWidth: 130 }} type="number" min="1" max="5000" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="৳" aria-label={t("Amount")} required />
+        <input className="input grow" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("Reason (shown to the user)")} maxLength={200} aria-label={t("Reason")} />
       </div>
       <FormError error={error} />
-      <div className="row"><button className="btn btn-gold btn-sm" disabled={busy || !(Number(amount) > 0)}>{busy ? <Spinner /> : "Add credit"}</button><button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(false)}>Cancel</button></div>
+      <div className="row"><button className="btn btn-gold btn-sm" disabled={busy || !(Number(amount) > 0)}>{busy ? <Spinner /> : t("Add credit")}</button><button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(false)}>{t("Cancel")}</button></div>
     </form>
   );
 }
@@ -228,7 +228,7 @@ export function Help() {
 
 // Admin inbox for support requests
 export function Support() {
-  useTitle("Support");
+  useTitle(t("Support"));
   const { user } = useAuth();
   const [status, setStatus] = useState("open");
   const [openId, setOpenId] = useState(null);
@@ -241,15 +241,15 @@ export function Support() {
   const open = all && all.find((x) => x._id === openId);
   return (
     <>
-      <PageHead title="Support requests" sub="Lost items, trip problems and account questions from riders, drivers and owners." />
+      <PageHead title={t("Support requests")} sub={t("Lost items, trip problems and account questions from riders, drivers and owners.")} />
       <div className="tabs">
-        {[["open", "Waiting for us"], ["answered", "Replied"], ["closed", "Closed"], ["all", "All"]].map(([k, l]) => (
+        {[["open", t("Waiting for us")], ["answered", t("Replied")], ["closed", t("Closed")], ["all", t("All")]].map(([k, l]) => (
           <button key={k} className={`tab ${status === k ? "active" : ""}`} onClick={() => { setStatus(k); setOpenId(null); }}>{l}</button>
         ))}
       </div>
-      {!tickets ? <PageLoading /> : tickets.length === 0 ? <Empty icon="lifebuoy" title="Nothing here">New requests appear here and you'll get a notification.</Empty> : (
+      {!tickets ? <PageLoading /> : tickets.length === 0 ? <Empty icon="lifebuoy" title={t("Nothing here")}>{t("New requests appear here and you'll get a notification.")}</Empty> : (
         <div className="grid aside">
-          <div>{open ? <Thread ticket={open} staff onRefresh={load} onChange={(tk) => setTickets((l) => l.map((x) => (x._id === tk._id ? tk : x)))} /> : <Empty icon="message" title="Choose a request">Pick one from the list to read and reply.</Empty>}</div>
+          <div>{open ? <Thread ticket={open} staff onRefresh={load} onChange={(tk) => setTickets((l) => l.map((x) => (x._id === tk._id ? tk : x)))} /> : <Empty icon="message" title={t("Choose a request")}>{t("Pick one from the list to read and reply.")}</Empty>}</div>
           <div className="stack">
             {tickets.map((tk) => (
               <button key={tk._id} className={`card tight ticket-row ${openId === tk._id ? "on" : ""}`} onClick={() => setOpenId(tk._id)}>

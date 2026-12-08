@@ -12,7 +12,7 @@ import { directionsUrl } from "../../lib/geo";
 import { carState, routePath, tripPoints } from "../../lib/trip";
 import { ChatButton, SafetyButton } from "../../components/TripTools";
 import { CallButton } from "../../components/Call";
-import { ModeBadge, PrefChips, TripExtras, destLabel } from "../../components/TripBits";
+import { Badges, CancelDialog, ModeBadge, PrefChips, TripExtras, destLabel } from "../../components/TripBits";
 import PlaceInput from "../../components/PlaceInput";
 import useDriverLocation from "../../hooks/useDriverLocation";
 import { compressImage } from "../../lib/image";
@@ -42,6 +42,7 @@ function DriverWait({ arrivedAt }) {
   );
 }
 const earning = (r) => (r.gross ?? r.fare) + (r.waitFee || 0) + (r.overtimeFee || 0);
+const payLabel = (r) => (r.group ? (r.group.type === "family" ? t("Family account") : t("Business: {name}", { name: r.group.name })) : r.paymentMethod === "bkash" ? "bKash" : t("Cash"));
 const hm = (mins) => { const m = Math.floor(mins); return m >= 60 ? t("{h} h {m} min", { h: Math.floor(m / 60), m: m % 60 }) : t("{m} min", { m }); };
 
 // Time used on an hourly rental
@@ -141,6 +142,8 @@ function ActiveTrip({ ride, onChange, gps }) {
             <b>{t("You earn {amount}", { amount: taka(earning(ride)) })}</b></div>
         </div>
         {rental && ride.status === "ongoing" && <RentalClock ride={ride} />}
+        {ride.group && <div className="panel small row" style={{ gap: 8 }}><Icon name={ride.group.type === "family" ? "users" : "building"} size={16} style={{ color: "var(--gold)" }} />{t("Paid by {name}. Nothing to collect from the rider.", { name: ride.group.name })}</div>}
+        {ride.toll > 0 && <div className="tiny muted">{t("The {fee} expressway toll is included in the fare.", { fee: taka(ride.toll) })}</div>}
         {ride.status === "ongoing" && ride.paymentMethod === "cash" && (
           <div className="panel small" style={{ borderColor: "rgba(52,211,153,.35)" }}>
             <b>{t("Collect {amount} in cash", { amount: taka(ride.fare) })}</b> {rental ? t("when the rental ends (plus any extra time), then end it here.") : t("when you arrive, then complete the trip.")}
@@ -176,10 +179,9 @@ function ActiveTrip({ ride, onChange, gps }) {
       </div>
       {askPin && <PinModal ride={ride} onClose={() => setAskPin(false)} onStarted={(r) => { setAskPin(false); toast.success(parcel ? t("Delivery started") : t("Trip started")); onChange(r, r); }} />}
       {confirm && (
-        <Confirm title={t("Cancel this trip?")} danger confirmLabel={t("Cancel trip")} onClose={() => setConfirm(false)}
-          message={t("The request goes back to other nearby drivers. Cancelling often lowers your reliability.")}
-          onConfirm={async () => {
-            try { await api(`/rides/${ride._id}/cancel`, { method: "PATCH", body: { email: user.email } }); toast.info(t("Trip cancelled"), t("The request was sent to other drivers.")); onChange(null); }
+        <CancelDialog role="driver" onClose={() => setConfirm(false)} note={t("The request goes back to other nearby drivers. Cancelling often lowers your reliability.")}
+          onConfirm={async (reason) => {
+            try { await api(`/rides/${ride._id}/cancel`, { method: "PATCH", body: { email: user.email, reason } }); toast.info(t("Trip cancelled"), t("The request was sent to other drivers.")); onChange(null); }
             catch (err) { toast.error(t("Couldn't cancel"), err.message); }
           }} />
       )}
@@ -204,9 +206,9 @@ function NextTrip({ ride, onCancelled }) {
         <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(true)}>{t("Cancel")}</button>
       </div>
       {confirm && (
-        <Confirm title={t("Cancel your next trip?")} danger confirmLabel={t("Cancel trip")} onClose={() => setConfirm(false)} message={t("The request goes back to other nearby drivers.")}
-          onConfirm={async () => {
-            try { await api(`/rides/${ride._id}/cancel`, { method: "PATCH", body: { email: user.email } }); toast.info(t("Trip cancelled")); onCancelled(); }
+        <CancelDialog role="driver" title={t("Cancel your next trip?")} onClose={() => setConfirm(false)} note={t("The request goes back to other nearby drivers.")}
+          onConfirm={async (reason) => {
+            try { await api(`/rides/${ride._id}/cancel`, { method: "PATCH", body: { email: user.email, reason } }); toast.info(t("Trip cancelled")); onCancelled(); }
             catch (err) { toast.error(t("Couldn't cancel"), err.message); }
           }} />
       )}
@@ -258,7 +260,7 @@ function Requests({ onAccepted, queue }) {
             </div>
             <div className="center">
               <div className="bold" style={{ fontSize: 20 }}>{taka(earning(r))}</div>
-              <div className="tiny muted">{r.surge > 1 ? <span className="surge"><Icon name="bolt" size={10} />{num(r.surge)}×</span> : null} {r.paymentMethod === "bkash" ? "bKash" : t("Cash")}</div>
+              <div className="tiny muted">{r.surge > 1 ? <span className="surge"><Icon name="bolt" size={10} />{num(r.surge)}×</span> : null} {payLabel(r)}</div>
             </div>
           </div>
           <div className="row wrap" style={{ gap: 6 }}>
@@ -322,7 +324,7 @@ function DestinationFilter({ value, onChange }) {
       </div>
       {value ? <p className="small">{t("Only showing trips that take you toward {place}.", { place: value.name })}</p>
         : editing ? <PlaceInput kind="to" value={null} onChange={(p) => p && save(p)} placeholder={t("Where are you heading?")} autoFocus />
-          : <p className="tiny muted">{t("Going home or to another area? Set it and you'll only see trips in that direction.")}</p>}
+          : <p className="tiny muted">Going home or to another area? Set it and you'll only see trips in that direction.</p>}
     </div>
   );
 }
@@ -475,7 +477,7 @@ function ApplyModal({ vehicle, onClose, onDone }) {
         <div className="field"><label className="label" htmlFor="note">{t("Message to the owner")} <span className="muted">{t("(optional)")}</span></label>
           <textarea id="note" className="textarea" value={form.note} onChange={set("note")} placeholder={t("Areas you know well, availability…")} /></div>
         <FormError error={error} />
-        <button className="btn btn-gold btn-lg" disabled={busy}>{busy ? <Spinner /> : "Send application"}</button>
+        <button className="btn btn-gold btn-lg" disabled={busy}>{busy ? <Spinner /> : t("Send application")}</button>
       </form>
     </Modal>
   );
@@ -497,7 +499,7 @@ function ReportForm({ onSent }) {
       <b className="card-title">{t("Send a vehicle report")}</b>
       <p className="small muted" style={{ marginTop: -6 }}>{t("Keep the owner updated after your shift.")}</p>
       <div className="chips">
-        {[["good", "All good"], ["service", "Needs service"], ["damaged", "Damaged"]].map(([k, l]) => (
+        {[["good", t("All good")], ["service", t("Needs service")], ["damaged", t("Damaged")]].map(([k, l]) => (
           <button type="button" key={k} className={`chip ${form.condition === k ? "active" : ""}`} onClick={() => setForm((f) => ({ ...f, condition: k }))}>{l}</button>
         ))}
       </div>
@@ -508,12 +510,12 @@ function ReportForm({ onSent }) {
       <div className="field"><label className="label" htmlFor="rnote">{t("Notes")}</label>
         <textarea id="rnote" className="textarea" value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} placeholder={t("Tyres, AC, lights, anything the owner should know")} /></div>
       <FormError error={error} />
-      <button className="btn btn-gold" disabled={busy}>{busy ? <Spinner /> : "Send report"}</button>
+      <button className="btn btn-gold" disabled={busy}>{busy ? <Spinner /> : t("Send report")}</button>
     </form>
   );
 }
 
-export const conditionBadge = (c) => <Status status={c === "good" ? "approved" : c === "service" ? "pending" : "rejected"} label={c === "good" ? "All good" : c === "service" ? "Needs service" : "Damaged"} />;
+export const conditionBadge = (c) => <Status status={c === "good" ? "approved" : c === "service" ? "pending" : "rejected"} label={c === "good" ? t("All good") : c === "service" ? t("Needs service") : t("Damaged")} />;
 
 // A photo of a document, loaded only when someone asks to see it
 export function DocPhoto({ id, label = "View photo" }) {
@@ -591,15 +593,20 @@ export function ExpiryNote({ date }) {
   return <span className="tiny muted">{t("Valid until {date}", { date })}</span>;
 }
 
-function LicenceCard({ docId, expiry, onUploaded }) {
-  const bad = !docId || (expiry && daysUntil(expiry) <= 30);
+function LicenceCard({ docId, expiry, status, reason, onUploaded }) {
+  const bad = !docId || status === "rejected" || (expiry && daysUntil(expiry) <= 30);
   return (
     <div className="card row wrap" style={{ marginBottom: 22, gap: 14, borderColor: bad ? "rgba(251,191,36,.4)" : "var(--line)" }}>
       <Icon name="card" size={24} style={{ color: bad ? "var(--amber)" : "var(--green)" }} />
       <div className="grow">
         <b>{t("Your driving licence")}</b>
         <div className="small muted">{docId ? t("Uploaded. Owners you apply to can see it.") : t("Upload a clear photo of your licence before applying. Owners check it before approving you.")}</div>
-        {docId && <div style={{ marginTop: 4 }}>{expiry ? <ExpiryNote date={expiry} /> : <span className="tiny" style={{ color: "var(--amber)" }}>{t("Add the expiry date by uploading the licence again.")}</span>}</div>}
+        {docId && <div className="row wrap" style={{ marginTop: 4, gap: 8 }}>
+          {status === "verified" ? <span className="badge green"><Icon name="checkCircle" size={12} />{t("Verified by Jatrify")}</span>
+            : status === "rejected" ? <span className="badge red">{t("Not accepted: {reason}", { reason })}</span>
+              : <span className="badge amber">{t("Waiting for Jatrify to check")}</span>}
+          {expiry ? <ExpiryNote date={expiry} /> : <span className="tiny" style={{ color: "var(--amber)" }}>{t("Add the expiry date by uploading the licence again.")}</span>}
+        </div>}
       </div>
       {docId && <DocPhoto id={docId} label={t("View licence")} />}
       <DocUpload kind="licence" label={docId ? t("Replace photo") : t("Upload licence photo")} className={docId && !bad ? "btn btn-ghost btn-sm" : "btn btn-gold"} onDone={onUploaded} />
@@ -662,7 +669,7 @@ export function DriverVehicle() {
   return (
     <>
       <PageHead title={t("Find a vehicle")} sub={t("Apply to drive an approved vehicle. Its owner reviews your application.")} />
-      <LicenceCard docId={profile?.licenceDocId} expiry={profile?.licenceExpiry} onUploaded={() => refreshProfile()} />
+      <LicenceCard docId={profile?.licenceDocId} expiry={profile?.licenceExpiry} status={profile?.licenceStatus} reason={profile?.licenceReason} onUploaded={() => refreshProfile()} />
       {apps.length > 0 && (
         <div className="card stack" style={{ marginBottom: 22 }}>
           <b className="card-title">{t("My applications")}</b>
@@ -716,6 +723,28 @@ function Payouts() {
   );
 }
 
+// Bonus challenges set by Jatrify, with progress
+function Quests() {
+  const { user } = useAuth();
+  const [data, setData] = useState(null);
+  useEffect(() => { api(`/quests?driver=${enc(user.email)}`).then(setData).catch(() => {}); }, [user.email]);
+  if (!data || (!data.quests.length && !data.bonuses.length)) return null;
+  const left = (end) => Math.max(0, Math.ceil((new Date(end).getTime() - Date.now()) / 864e5));
+  return (
+    <div className="card stack sm" style={{ marginBottom: 16 }}>
+      <b className="row" style={{ gap: 8 }}><Icon name="trophy" size={18} style={{ color: "var(--gold)" }} />{t("Bonuses")}</b>
+      {data.quests.map((q) => (
+        <div key={q._id} className={`quest ${q.earned ? "done" : ""}`}>
+          <div className="row between wrap" style={{ gap: 8 }}><b className="small">{q.title}</b><b style={{ color: q.earned ? "var(--green)" : "var(--gold)" }}>{taka(q.reward)}</b></div>
+          <div className="progress"><div style={{ width: `${Math.round((q.done / q.target) * 100)}%` }} /></div>
+          <div className="row between tiny muted"><span>{q.earned ? t("Done! Added to your earnings.") : t("{done} of {target} trips", { done: q.done, target: q.target })}{q.types.length ? ` · ${q.types.map((x) => typesById[x]?.name).join(", ")}` : ""}</span><span>{t("{n} days left", { n: left(q.endsAt) })}</span></div>
+        </div>
+      ))}
+      {data.bonuses.length > 0 && <div className="tiny muted">{t("Earned so far: {list}", { list: data.bonuses.map((b) => `${b.title} (${taka(b.amount)})`).join(", ") })}</div>}
+    </div>
+  );
+}
+
 // Last 7 days, plus how reliably the driver finishes accepted trips
 function WeekCard({ stats }) {
   const max = Math.max(1, ...stats.week.map((d) => d.earnings));
@@ -764,6 +793,10 @@ export function Earnings() {
         <Stat label={t("Completed trips")} value={num(stats?.trips ?? 0)} icon="route" />
         <Stat label={t("Average rating")} value={stats?.rating ? `${num(stats.rating)} ★` : "—"} icon="star" />
       </div>
+      <Quests />
+      {stats && stats.badges && stats.badges.length > 0 && (
+        <div className="card stack sm" style={{ marginBottom: 16 }}><b>{t("What riders say about you")}</b><Badges badges={stats.badges} /></div>
+      )}
       {stats && stats.week && <WeekCard stats={stats} />}
       {stats && stats.net != null && (
         <div className="card" style={{ marginBottom: 24 }}>
@@ -771,9 +804,11 @@ export function Earnings() {
           <div className="grid four" style={{ marginTop: 12, gap: 10 }}>
             <div><div className="tiny muted">{t("Fares and fees")}</div><b>{taka(stats.earnings - stats.tips)}</b></div>
             <div><div className="tiny muted">{t("Jatrify commission ({pct}%)", { pct: stats.commissionPct })}</div><b style={{ color: "var(--red)" }}>−{taka(stats.commission)}</b></div>
+            <div><div className="tiny muted">{t("Bonuses")}</div><b style={{ color: stats.bonuses ? "var(--green)" : undefined }}>+{taka(stats.bonuses || 0)}</b></div>
             <div><div className="tiny muted">{t("Already paid to you")}</div><b>{taka(stats.paidOut)}</b></div>
             <div><div className="tiny muted">{t("Still to be paid")}</div><b style={{ color: "var(--gold)", fontSize: 20 }}>{taka(stats.balance)}</b></div>
           </div>
+          {stats.tolls > 0 && <p className="tiny muted" style={{ marginTop: 10 }}>{t("Includes {amount} in expressway tolls you paid at the plaza; no commission on tolls.", { amount: taka(stats.tolls) })}</p>}
           <p className="tiny muted" style={{ marginTop: 10 }}>{t("Tips are never commissioned. Cash you collected from riders counts as already in your hands; Jatrify settles the rest in payouts.")}</p>
           <Payouts />
         </div>
@@ -788,7 +823,7 @@ export function Earnings() {
                   <td className="small muted" style={{ whiteSpace: "nowrap" }}>{dateTime(r.completedAt)}</td>
                   <td style={{ minWidth: 220 }}><RouteMini pickup={r.pickup.name} dropoff={r.dropoff.name} /></td>
                   <td className="small">{r.riderName}</td>
-                  <td>{r.paid ? <Status status="paid" label={r.paymentMethod === "bkash" ? "bKash" : "Cash"} /> : <Status status="unpaid" />}</td>
+                  <td>{r.paid ? <Status status="paid" label={payLabel(r)} /> : <Status status="unpaid" />}</td>
                   <td>{r.rating ? <Stars value={r.rating} size={13} /> : <span className="muted small">—</span>}</td>
                   <td><b>{taka(earning(r) + (r.tip || 0))}</b>{r.tip ? <div className="tiny muted">incl. {taka(r.tip)} tip</div> : null}</td>
                 </tr>

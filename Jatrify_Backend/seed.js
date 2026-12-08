@@ -29,7 +29,7 @@ async function seedDemo(db) {
     const p = placesById[START[i - 1]];
     await users.insertOne({
       email, name, role: "driver", gender: "male", phone: `+88018000000${i}`, location: "Dhaka", online: true, createdAt: ago(6000 - i),
-      licenceExpiry: "2029-06-30",
+      licenceExpiry: "2029-06-30", licenceStatus: "verified",
       loc: { lat: p.lat + 0.004, lng: p.lng - 0.003, heading: 45 * i, at: new Date().toISOString() },
     });
     await vehicles.insertOne({
@@ -39,7 +39,7 @@ async function seedDemo(db) {
     });
   }
   // A woman driver (for riders who ask for one). Offline until she goes online.
-  await users.insertOne({ email: "driver6@jatrify.test", name: "Sadia Akter", role: "driver", gender: "female", phone: "+880180000006", location: "Dhaka", online: false, licenceExpiry: "2029-06-30", createdAt: ago(5990), loc: { lat: placesById.dhanmondi.lat + 0.002, lng: placesById.dhanmondi.lng + 0.002, heading: 90, at: new Date().toISOString() } });
+  await users.insertOne({ email: "driver6@jatrify.test", name: "Sadia Akter", role: "driver", gender: "female", phone: "+880180000006", location: "Dhaka", online: false, licenceExpiry: "2029-06-30", licenceStatus: "verified", createdAt: ago(5990), loc: { lat: placesById.dhanmondi.lat + 0.002, lng: placesById.dhanmondi.lng + 0.002, heading: 90, at: new Date().toISOString() } });
   await vehicles.insertOne({ ownerEmail: "owner@jatrify.test", ownerName: "Farhan Fleet", type: "go", model: "Suzuki Swift", plate: "DHAKA METRO-GA 61-3030", color: "Red", year: 2022, seats: 4, status: "approved", driverEmail: "driver6@jatrify.test", driverName: "Sadia Akter", driverPhone: "+880180000006", driverPhoto: "", registrationExpiry: "2028-12-31", createdAt: ago(4990) });
   await vehicles.insertOne({ ownerEmail: "owner@jatrify.test", ownerName: "Farhan Fleet", type: "go", model: "Honda Grace", plate: "DHAKA METRO-GA 44-1010", color: "Grey", year: 2020, seats: 4, status: "approved", createdAt: ago(3000) });
   await vehicles.insertOne({ ownerEmail: "owner@jatrify.test", ownerName: "Farhan Fleet", type: "premier", model: "Toyota Allion", plate: "DHAKA METRO-GA 55-2020", color: "Pearl", year: 2021, seats: 4, status: "pending", createdAt: ago(60) });

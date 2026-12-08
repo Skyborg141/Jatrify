@@ -102,6 +102,9 @@ const publicUser = (u) => ({
   favouriteDrivers: Array.isArray(u.favouriteDrivers) ? u.favouriteDrivers : [],
   blockedDrivers: Array.isArray(u.blockedDrivers) ? u.blockedDrivers : [],
   destFilter: u.destFilter || null,
+  licenceStatus: u.licenceStatus || (u.licenceDocId ? "pending" : null),
+  licenceReason: u.licenceReason || "",
+  plusUntil: u.plusUntil || null,
   suspended: !!u.suspended,
   suspendReason: u.suspended ? u.suspendReason || "" : "",
   createdAt: u.createdAt || null,
@@ -142,7 +145,7 @@ const isFresh = (loc, ms = 2 * 60 * 1000) => !!loc && Date.now() - new Date(loc.
 // ---------------------------------------------------------------------------
 const PUBLIC = [
   ["GET", /^\/$/], ["GET", /^\/stats\/public$/], ["GET", /^\/stats\/driver\/[^/]+$/], ["GET", /^\/share\/[^/]+$/],
-  ["GET", /^\/quote$/], ["POST", /^\/quote$/], ["GET", /^\/drivers\/nearby$/], ["GET", /^\/promos\/check$/], ["GET", /^\/referrals\/check$/],
+  ["GET", /^\/quote$/], ["POST", /^\/quote$/], ["GET", /^\/drivers\/nearby$/], ["GET", /^\/promos\/check$/], ["GET", /^\/referrals\/check$/], ["GET", /^\/intercity$/],
   ["GET", /^\/push\/key$/], ["GET", /^\/push\/inbox\/[^/]+$/],
 ];
 // Fields that name the person acting. They must match the logged-in user.
@@ -430,7 +433,11 @@ app.get("/applications", route(async (req, res) => {
   if (req.query.driver) q = { driverEmail: email(req.query.driver) };
   else if (req.query.owner) q = { ownerEmail: email(req.query.owner) };
   else fail(400, "Missing filter.");
-  res.json(await col("applications").find(q).sort({ createdAt: -1 }).limit(200).toArray());
+  const list = await col("applications").find(q).sort({ createdAt: -1 }).limit(200).toArray();
+  // Owners see whether Jatrify has checked each driver's licence
+  const drivers = list.length ? await col("users").find({ email: { $in: [...new Set(list.map((x) => x.driverEmail))] } }).limit(200).toArray() : [];
+  const by = Object.fromEntries(drivers.map((d) => [d.email, d]));
+  res.json(list.map((x) => ({ ...x, licenceStatus: by[x.driverEmail] ? by[x.driverEmail].licenceStatus || (by[x.driverEmail].licenceDocId ? "pending" : null) : null })));
 }));
 
 app.patch("/applications/:id", route(async (req, res) => {
@@ -440,6 +447,8 @@ app.patch("/applications/:id", route(async (req, res) => {
   const status = req.body.status;
   if (!["approved", "rejected"].includes(status)) fail(400, "Status must be approved or rejected.");
   if (status === "approved") {
+    const drv = await col("users").findOne({ email: a.driverEmail });
+    if (!drv || drv.licenceStatus !== "verified") fail(409, "Jatrify hasn't verified this driver's licence yet. You can approve once it's checked.", "licence_unverified");
     const v = await col("vehicles").findOne({ _id: toId(a.vehicleId) });
     if (!v || v.status !== "approved") fail(409, "The vehicle is no longer available.");
     if (v.driverEmail) fail(409, "This vehicle already has a driver.");
@@ -509,7 +518,7 @@ async function sweep(force = false) {
 async function sweepSafety() {
   const trips = await col("rides").find({ status: "ongoing" }).limit(500).toArray();
   for (const r of trips) {
-    if (r.mode === "rental") continue;
+    if (r.mode === "rental" || r.mode === "intercity") continue; // long trips stop for breaks
     const d = await col("users").findOne({ email: r.driverEmail });
     if (!d || !isFresh(d.loc)) continue;
     const here = { lat: d.loc.lat, lng: d.loc.lng };
@@ -612,6 +621,7 @@ app.patch("/driver/:email/online", route(async (req, res) => {
   if (online) needVerified(req);
   const vehicle = online ? await driverVehicle(u.email) : null;
   if (online && !vehicle) fail(409, "You need an assigned vehicle before going online.");
+  if (online && u.licenceStatus === "rejected") fail(409, `Your licence wasn't accepted: ${u.licenceReason || "please upload a clearer photo"}. Upload it again on the My vehicle page.`, "licence_rejected");
   if (online && expired(u.licenceExpiry)) fail(409, "Your driving licence has expired. Upload your renewed licence on the My vehicle page.", "licence_expired");
   if (online && vehicle && expired(vehicle.registrationExpiry)) fail(409, "This vehicle's registration has expired. Ask the owner to upload the renewed papers.", "registration_expired");
   if (online && onlineMinutesToday(u) >= MAX_ONLINE_MIN) fail(409, `You've been online ${Math.round(MAX_ONLINE_MIN / 60)} hours today. Rest and go online again tomorrow.`, "hours_limit");
@@ -647,11 +657,11 @@ app.get("/driver/:email/requests", route(async (req, res) => {
   if (!vehicle || !u.online) return res.json([]);
   // On a trip: only requests starting near the drop-off can be queued, and only one.
   const current = await driverBusy(u.email);
-  if (current && (current.status !== "ongoing" || current.mode === "rental" || (await driverQueued(u.email)))) return res.json([]);
+  if (current && (current.status !== "ongoing" || ["rental", "intercity"].includes(current.mode) || (await driverQueued(u.email)))) return res.json([]);
   const dest = u.destFilter && Number.isFinite(u.destFilter.lat) ? u.destFilter : null;
   const rides = (await col("rides").find({ status: "requested", type: vehicle.type }).limit(50).toArray()).map(light)
     .filter((r) => !blockReason(r, u) && (!dest || towardDest(r, dest)))
-    .filter((r) => !current || (r.mode !== "rental" && straightKm(current.dropoff, r.pickup) <= QUEUE_RADIUS_KM));
+    .filter((r) => !current || (!["rental", "intercity"].includes(r.mode) && straightKm(current.dropoff, r.pickup) <= QUEUE_RADIUS_KM));
   if (current) rides.forEach((r) => { r.queue = true; });
   const ratings = await riderRatings([...new Set(rides.map((r) => r.riderEmail))]);
   const here = isFresh(u.loc, 10 * 60 * 1000) ? u.loc : null;
@@ -718,15 +728,19 @@ async function priceTrip(b, when = null) {
   if (rawStops.length > MAX_STOPS) fail(400, `You can add up to ${MAX_STOPS} stops.`);
   const stops = rawStops.map((p) => cleanPlace(p) || fail(400, "Every stop must be inside Dhaka."));
   if (!stops.length && straightKm(pickup, dropoff) < 0.2) fail(400, "Pickup and destination are too close together.");
-  const r = await getRoute([pickup, ...stops, dropoff]);
+  const r = await getRoute([pickup, ...stops, dropoff], { avoidTolls: !!b.avoidTolls });
   const rush = isRushHour(when || new Date());
+  const tollFee = (r.tolls || []).reduce((a, t) => a + t.fee, 0);
   const state = when ? null : await fleetState(); // scheduled rides: no live-demand surge
   const options = Object.keys(typesById).map((t) => {
     const s = state ? state.byType[t] : {};
     const surge = surgeFor({ rush, ...s });
-    return { ...quote(t, r.km, { surge, stops: stops.length }), surgeReason: surgeReason(surge, rush), available: state ? s.free : null };
+    const o = { ...quote(t, r.km, { surge, stops: stops.length }), surgeReason: surgeReason(surge, rush), available: state ? s.free : null };
+    // Tolls are for cars; motorbikes and CNGs can't use the expressway
+    if (tollFee && !["moto", "cng"].includes(t)) { o.toll = tollFee; o.fare += tollFee; }
+    return o;
   });
-  return { pickup, dropoff, stops, route: { coords: r.coords, source: r.source }, km: r.km, rush, options };
+  return { pickup, dropoff, stops, route: { coords: r.coords, source: r.source }, km: r.km, rush, options, tolls: r.tolls || [], avoidTolls: !!b.avoidTolls };
 }
 
 // Hourly rental: a car and driver for 2, 4 or 8 hours from the pickup point.
@@ -743,8 +757,23 @@ async function priceRental(b) {
   }));
   return { mode: "rental", hours, pickup, dropoff: { ...pickup }, stops: [], route: { coords: [[pickup.lat, pickup.lng], [pickup.lat, pickup.lng]], source: "none" }, km: 0, rush: false, options };
 }
+// Intercity: from anywhere in Dhaka to another city's centre, at a fixed price.
+async function priceIntercity(b) {
+  const pickup = resolvePlace(b.pickup, b.pickupId || b.from);
+  if (!pickup) fail(400, "Choose a pickup point inside Dhaka.");
+  const city = INTERCITY[b.city];
+  if (!city) fail(400, "Choose a city.");
+  const state = await fleetState();
+  const dropoff = { name: `${city.name} city centre`, area: city.name, lat: city.lat, lng: city.lng };
+  const options = INTERCITY_TYPES.map((t) => ({
+    type: t, name: typesById[t].name, seats: typesById[t].seats, km: city.km, minutes: city.hours * 60,
+    baseFare: city.prices[t], surge: 1, stopFee: 0, fare: city.prices[t], surgeReason: null, available: state.byType[t].free,
+  }));
+  return { mode: "intercity", city: b.city, cityName: city.name, pickup, dropoff, stops: [], route: { coords: [[pickup.lat, pickup.lng], [city.lat, city.lng]], source: "none" }, km: city.km, rush: false, options };
+}
 async function priceAny(b, when) {
   if (b.mode === "rental") return priceRental(b);
+  if (b.mode === "intercity") return priceIntercity(b);
   const trip = await priceTrip(b, when);
   if (b.mode === "parcel") { trip.mode = "parcel"; trip.options = trip.options.filter((o) => PARCEL_TYPES.includes(o.type)); }
   return trip;
@@ -752,7 +781,13 @@ async function priceAny(b, when) {
 app.get("/quote", route(async (req, res) => res.json(await priceAny(req.query))));
 app.post("/quote", route(async (req, res) => {
   await sweep();
-  res.json(await priceAny(req.body || {}, parseSchedule(req.body && req.body.scheduledFor)));
+  const trip = await priceAny(req.body || {}, parseSchedule(req.body && req.body.scheduledFor));
+  // Plus members see their price; the real check happens when they book.
+  if (req.body && req.body.plus) trip.options.forEach((o) => { o.plusDiscount = plusDiscountFor(o); });
+  res.json(trip);
+}));
+app.get("/intercity", route(async (req, res) => {
+  res.json(Object.entries(INTERCITY).map(([id, c]) => ({ id, name: c.name, km: c.km, hours: c.hours, from: c.prices.go })));
 }));
 
 // ---------------------------------------------------------------------------
@@ -844,6 +879,31 @@ const MAX_ONLINE_MIN = Number(process.env.MAX_ONLINE_MINUTES || 12 * 60); // dai
 const RIDECHECK_STOP_MIN = Number(process.env.RIDECHECK_STOP_MIN || 8); // car hasn't moved for this long
 const RIDECHECK_OFFROUTE_KM = 1; // car is this far from the planned route
 const GENDERS = ["female", "male", "other"];
+const CANCEL_REASONS = {
+  rider: { changed_plans: "My plans changed", driver_far: "Driver is too far away", waited_long: "Waited too long", wrong_details: "Wrong pickup or destination", other_ride: "Found another ride", driver_asked: "Driver asked me to cancel", other: "Something else" },
+  driver: { rider_unreachable: "Couldn't reach the rider", too_far: "Pickup is too far", vehicle_problem: "Problem with my vehicle", unsafe: "I felt unsafe", rider_asked: "Rider asked me to cancel", other: "Something else" },
+};
+const COMPLIMENTS = { conversation: "Great conversation", clean: "Clean car", safe: "Safe driving", navigation: "Knows the city", music: "Great music", extra_mile: "Went the extra mile" };
+const PLUS_PRICE = 299; // ৳ for 30 days
+const PLUS_OFF_PCT = 10, PLUS_OFF_MAX = 50;
+// Intercity: fixed prices from Dhaka, tolls included (book at least 2 hours ahead)
+const INTERCITY = {
+  chattogram: { name: "Chattogram", lat: 22.3569, lng: 91.7832, km: 250, hours: 6, prices: { go: 9500, premier: 12500, xl: 14500 } },
+  sylhet: { name: "Sylhet", lat: 24.8949, lng: 91.8687, km: 240, hours: 6, prices: { go: 9000, premier: 12000, xl: 14000 } },
+  coxsbazar: { name: "Cox's Bazar", lat: 21.4272, lng: 92.0058, km: 400, hours: 10, prices: { go: 15000, premier: 19500, xl: 22500 } },
+  rajshahi: { name: "Rajshahi", lat: 24.3745, lng: 88.6042, km: 255, hours: 6, prices: { go: 9500, premier: 12500, xl: 14500 } },
+  khulna: { name: "Khulna", lat: 22.8456, lng: 89.5403, km: 230, hours: 5, prices: { go: 9000, premier: 12000, xl: 14000 } },
+  mymensingh: { name: "Mymensingh", lat: 24.7471, lng: 90.4203, km: 120, hours: 3, prices: { go: 5000, premier: 6500, xl: 7500 } },
+  cumilla: { name: "Cumilla", lat: 23.4607, lng: 91.1809, km: 100, hours: 3, prices: { go: 4200, premier: 5500, xl: 6500 } },
+};
+const INTERCITY_TYPES = ["go", "premier", "xl"];
+const plusActive = (u) => !!(u && u.plusUntil && new Date(u.plusUntil).getTime() > Date.now());
+// Jatrify Plus: no busy-time price, then 10% off (up to ৳50). Jatrify covers it, so the driver earns the full fare.
+function plusDiscountFor(o) {
+  const surgeAmt = o.surge > 1 ? Math.round(o.baseFare * o.surge) - o.baseFare : 0;
+  return surgeAmt + Math.min(PLUS_OFF_MAX, Math.round(((o.fare - surgeAmt - (o.toll || 0)) * PLUS_OFF_PCT) / 100));
+}
+const monthStart = () => `${dhakaToday().slice(0, 7)}-01T00:00:00+06:00`;
 const PREFS = ["quiet", "ac", "luggage", "pet"];
 
 function cleanPhone(v) {
@@ -863,7 +923,7 @@ function blockReason(ride, driver) {
 }
 // Destination filter: the trip should take the driver closer to where they're heading.
 function towardDest(ride, dest) {
-  if (ride.mode === "rental") return false;
+  if (ride.mode === "rental" || ride.mode === "intercity") return false;
   const before = straightKm(ride.pickup, dest);
   const after = straightKm(ride.dropoff, dest);
   return after <= 3 || after <= before - 1;
@@ -924,7 +984,7 @@ async function alertDrivers(ride) {
     .filter((v) => v.type === ride.type && !s.busy.has(v.driverEmail) && s.drivers[v.driverEmail] && !blockReason({ ...ride, priorityUntil: null }, s.drivers[v.driverEmail]))
     .filter((v) => !ride.priorityDrivers || ride.priorityDrivers.includes(v.driverEmail))
     .map((v) => v.driverEmail).slice(0, 25);
-  const what = ride.mode === "rental" ? `${ride.hours}-hour rental from ${ride.pickup.name}` : ride.mode === "parcel" ? `Parcel: ${ride.pickup.name} → ${ride.dropoff.name}` : `${ride.pickup.name} → ${ride.dropoff.name}`;
+  const what = ride.mode === "intercity" ? `Intercity: ${ride.pickup.name} → ${ride.cityName}` : ride.mode === "rental" ? `${ride.hours}-hour rental from ${ride.pickup.name}` : ride.mode === "parcel" ? `Parcel: ${ride.pickup.name} → ${ride.dropoff.name}` : `${ride.pickup.name} → ${ride.dropoff.name}`;
   notify(to, { title: ride.mode === "parcel" ? "New delivery request" : "New ride request", body: `${what} · ৳${ride.gross + (ride.waitFee || 0)}`, url: "/dashboard/drive", tag: "request" });
 }
 
@@ -942,15 +1002,17 @@ app.post("/rides", route(async (req, res) => {
   const b = req.body || {};
   const rider = await getUser(b.riderEmail);
   if (!typesById[b.type]) fail(400, "Choose a ride type.");
-  const method = b.paymentMethod === "bkash" ? "bkash" : "cash";
+  const method = ["bkash", "group"].includes(b.paymentMethod) ? b.paymentMethod : "cash";
   const when = parseSchedule(b.scheduledFor);
+  if (b.mode === "intercity" && (!when || when.getTime() < Date.now() + 2 * 3600 * 1000 - 60000)) fail(400, "Book intercity trips at least 2 hours ahead.");
   if (when) {
     if ((await col("rides").countDocuments({ riderEmail: rider.email, status: "scheduled" })) >= 3) fail(409, "You can have up to 3 scheduled rides.");
   } else {
     if (await col("rides").findOne({ riderEmail: rider.email, status: { $in: ACTIVE_RIDE } })) fail(409, "You already have a ride in progress.");
     if (await col("rides").findOne({ riderEmail: rider.email, status: "completed", paid: false })) fail(409, "Please pay for your last trip before booking a new one.");
   }
-  const mode = ["rental", "parcel"].includes(b.mode) ? b.mode : "ride";
+  const mode = ["rental", "parcel", "intercity"].includes(b.mode) ? b.mode : "ride";
+  if (mode === "intercity" && !INTERCITY_TYPES.includes(b.type)) fail(400, "Intercity trips are by Go, Premier or XL.");
   if (mode === "rental" && !RENTAL_RATES[b.type]) fail(400, "Rentals are available for CNG, Go, Premier and XL.");
   if (mode === "parcel" && !PARCEL_TYPES.includes(b.type)) fail(400, "Parcels go by Moto or Go.");
   const extras = { mode };
@@ -982,6 +1044,22 @@ app.post("/rides", route(async (req, res) => {
   const q = trip.options.find((o) => o.type === b.type);
   if (!q) fail(400, "That ride type isn't available for this trip.");
   if (mode === "rental") Object.assign(extras, { hours: trip.hours, perHour: q.perHour });
+  if (mode === "intercity") Object.assign(extras, { city: trip.city, cityName: trip.cityName });
+  if (q.toll) Object.assign(extras, { toll: q.toll, tolls: trip.tolls });
+  if (trip.avoidTolls) extras.avoidTolls = true;
+  // Family or business account pays
+  if (method === "group") {
+    const g = b.groupId ? await col("groups").findOne({ _id: toId(b.groupId) }) : null;
+    if (!g) fail(400, "Choose a family or business account to pay with.");
+    const m = (g.members || []).find((x) => x.email === rider.email && x.status === "active");
+    if (!m && g.ownerEmail !== rider.email) fail(403, "You're not part of that account.");
+    if (g.type === "family" && m && m.limit > 0) {
+      const spent = sum(await col("rides").find({ "group.id": String(g._id), riderEmail: rider.email, status: { $in: ["completed", ...ACTIVE_RIDE] }, createdAt: { $gte: new Date(monthStart()).toISOString() } }).limit(2000).toArray(), (r) => r.fare);
+      if (spent + q.fare > m.limit) fail(409, `This trip would go over your monthly family limit of ৳${m.limit} (৳${Math.max(0, m.limit - spent)} left).`);
+    }
+    extras.group = { id: String(g._id), type: g.type, name: g.name, ownerEmail: g.ownerEmail };
+    if (g.type === "business" && b.tripNote) extras.tripNote = String(b.tripNote).trim().slice(0, 80);
+  }
   // Favourite drivers who are free right now get the first chance to accept.
   const favs = rider.favouriteDrivers || [];
   if (favs.length && !when) {
@@ -993,8 +1071,9 @@ app.post("/rides", route(async (req, res) => {
   // Upfront price: if it went up since the rider saw it, ask them to confirm the new one.
   if (b.expectedFare != null && q.fare > Number(b.expectedFare))
     fail(409, `Prices changed while you were booking. ${q.name} is now ৳${q.fare}.`, "price_changed");
-  const promo = b.promoCode ? await checkPromo(b.promoCode, rider.email, q.fare) : null;
-  const afterPromo = q.fare - (promo ? promo.discount : 0);
+  const plusDiscount = plusActive(rider) ? plusDiscountFor(q) : 0;
+  const promo = b.promoCode ? await checkPromo(b.promoCode, rider.email, q.fare - plusDiscount) : null;
+  const afterPromo = q.fare - plusDiscount - (promo ? promo.discount : 0);
   const previousFee = rider.owedFee || 0;
   const creditUsed = b.useCredit ? Math.max(0, Math.min(rider.credit || 0, afterPromo)) : 0;
   if (creditUsed || previousFee) {
@@ -1007,8 +1086,8 @@ app.post("/rides", route(async (req, res) => {
     type: q.type, typeName: q.name, km: q.km, minutes: q.minutes,
     baseFare: q.baseFare, surge: q.surge, surgeReason: q.surgeReason, stopFee: q.stopFee,
     gross: q.fare, promoCode: promo ? promo.code : null, discount: promo ? promo.discount : 0,
-    creditUsed, previousFee, waitFee: 0,
-    fare: afterPromo - creditUsed + previousFee,
+    creditUsed, previousFee, waitFee: 0, plusDiscount,
+    fare: afterPromo - creditUsed + previousFee, // gross stays the driver's fare; discounts are paid by Jatrify
     paymentMethod: method, paid: false, split: [], splitEmails: [],
     status: when ? "scheduled" : "requested", scheduledFor: when ? when.toISOString() : null,
     shareToken: crypto.randomBytes(12).toString("hex"), riderMsgs: 0, driverMsgs: 0,
@@ -1067,7 +1146,8 @@ app.patch("/rides/:id/accept", route(async (req, res) => {
   const current = await driverBusy(driver.email);
   let queuedAfter = null;
   if (current) {
-    const near = current.status === "ongoing" && current.mode !== "rental" && ride.mode !== "rental" && straightKm(current.dropoff, ride.pickup) <= QUEUE_RADIUS_KM;
+    const long = (m) => m === "rental" || m === "intercity";
+    const near = current.status === "ongoing" && !long(current.mode) && !long(ride.mode) && straightKm(current.dropoff, ride.pickup) <= QUEUE_RADIUS_KM;
     if (!near || (await driverQueued(driver.email))) fail(409, "Finish your current trip first.");
     queuedAfter = current;
   }
@@ -1114,6 +1194,8 @@ app.patch("/rides/:id/start", route(async (req, res) => {
   const waitFee = Math.max(0, Math.min(WAIT_FEE_MAX, waited * WAIT_FEE_PER_MIN));
   const r = await col("rides").updateOne({ _id: ride._id, status: "accepted" }, { $set: { status: "ongoing", startedAt: now(), waitFee, lastMove: { ...startAt, at: now() } }, $inc: { fare: waitFee } });
   if (!r.matchedCount) fail(409, "This trip can't be updated right now.");
+  if (ride.group && ride.group.type === "family" && ride.group.ownerEmail !== ride.riderEmail)
+    notify(ride.group.ownerEmail, { title: `${ride.riderName.split(" ")[0]} started a trip`, body: `${ride.pickup.name} → ${destName(ride)}. Tap to follow it live.`, url: `/trip/${ride.shareToken}` });
   notify(ride.riderEmail, { title: ride.mode === "parcel" ? "Parcel picked up" : "Trip started", body: `${ride.mode === "rental" ? `Your ${ride.hours}-hour rental has started.` : `Heading to ${ride.dropoff.name}.`}${waitFee ? ` Waiting time added: ৳${waitFee}.` : ""}`, url: "/ride", tag: "ride" });
   res.json(await withLive(await col("rides").findOne({ _id: ride._id })));
 }));
@@ -1139,10 +1221,17 @@ app.patch("/rides/:id/complete", route(async (req, res) => {
   set.split = split;
   // Cash is collected by the driver at drop-off, so the trip is paid as soon as it ends.
   if (ride.paymentMethod === "cash" || ride.fare <= 0) Object.assign(set, { paid: true, paidAt: now() });
+  // Family and business trips go on the account's bill
+  if (ride.paymentMethod === "group" && ride.group) Object.assign(set, { paid: true, paidAt: now(), billedTo: ride.group.name });
   const r = await col("rides").updateOne({ _id: ride._id, status: "ongoing" }, { $set: set });
   if (!r.matchedCount) fail(409, "This trip can't be updated right now.");
   const done = await col("rides").findOne({ _id: ride._id });
   const due = done.riderShare != null ? done.riderShare : done.fare;
+  if (ride.paymentMethod === "group" && ride.group) {
+    await col("groups").updateOne({ _id: toId(ride.group.id) }, { $inc: { due: done.fare } });
+    if (ride.group.ownerEmail !== ride.riderEmail) notify(ride.group.ownerEmail, { title: `${ride.riderName.split(" ")[0]}'s trip ended`, body: `${ride.pickup.name} → ${destName(ride)} · ৳${done.fare} billed to ${ride.group.name}.`, url: "/dashboard/groups" });
+  }
+  checkQuests(addr);
   // A trip the driver queued during this one becomes their current trip.
   const next = await col("rides").findOne({ driverEmail: addr, status: "accepted", queued: true });
   if (next) {
@@ -1150,7 +1239,7 @@ app.patch("/rides/:id/complete", route(async (req, res) => {
     await col("rides").updateOne({ _id: next._id }, { $set: { acceptedAt: now(), pickupEta: eta, driverStart: { lat: ride.dropoff.lat, lng: ride.dropoff.lng } }, $unset: { queued: "", afterRideId: "" } });
     notify(next.riderEmail, { title: "Your driver is on the way", body: `${next.driverName} finished the previous trip and is coming in about ${eta} min.`, url: "/ride", tag: "ride" });
   }
-  notify(ride.riderEmail, { title: "You've arrived", body: done.paid ? `Paid ৳${done.fare} in cash. Rate your trip with ${ride.driverName.split(" ")[0]}.` : `Please pay ৳${due} with bKash.`, url: "/ride", tag: "ride" });
+  notify(ride.riderEmail, { title: "You've arrived", body: done.billedTo ? `৳${done.fare} billed to ${done.billedTo}. Rate your trip with ${ride.driverName.split(" ")[0]}.` : done.paid ? `Paid ৳${done.fare} in cash. Rate your trip with ${ride.driverName.split(" ")[0]}.` : `Please pay ৳${due} with bKash.`, url: "/ride", tag: "ride" });
   sharers.forEach((p) => notify(p.email, { title: "Pay your share", body: `${ride.riderName} split the ride to ${ride.dropoff.name}. Your share is ৳${split.find((x) => x.email === p.email).share}.`, url: "/dashboard/trips" }));
   if (done.paid) emailReceipt(done);
   // Referral reward: the friend who invited this rider gets credit after their first trip.
@@ -1167,6 +1256,12 @@ app.patch("/rides/:id/cancel", route(async (req, res) => {
   const addr = email(req.body.email);
   const ride = await col("rides").findOne({ _id: toId(req.params.id) });
   if (!ride) fail(404, "Ride not found.");
+  const role = ride.riderEmail === addr ? "rider" : ride.driverEmail === addr ? "driver" : null;
+  if (role && req.body.reason) {
+    const code = CANCEL_REASONS[role][req.body.reason] ? req.body.reason : "other";
+    await col("cancellations").insertOne({ rideId: String(ride._id), role, email: addr, code, status: ride.status, at: now() });
+    if (role === "rider") await col("rides").updateOne({ _id: ride._id }, { $set: { cancelReasonCode: code } });
+  }
   if (ride.riderEmail === addr) {
     const fee = cancelFeeFor(ride);
     const r = await col("rides").updateOne(
@@ -1273,13 +1368,27 @@ app.patch("/rides/:id/rate", route(async (req, res) => {
   const rating = Number(req.body.rating);
   if (!(rating >= 1 && rating <= 5)) fail(400, "Rating must be between 1 and 5.");
   const tip = Math.max(0, Math.min(1000, Math.round(Number(req.body.tip) || 0)));
+  const compliments = rating >= 4 && Array.isArray(req.body.compliments) ? [...new Set(req.body.compliments.filter((c) => COMPLIMENTS[c]))] : [];
   const r = await col("rides").updateOne(
     { _id: toId(req.params.id), riderEmail: email(req.body.riderEmail), status: "completed", rating: { $exists: false } },
-    { $set: { rating: Math.round(rating), review: String(req.body.comment || "").trim().slice(0, 300), ratedAt: now(), ...(tip ? { tip } : {}) } }
+    { $set: { rating: Math.round(rating), review: String(req.body.comment || "").trim().slice(0, 300), ratedAt: now(), ...(tip ? { tip } : {}), ...(compliments.length ? { compliments } : {}) } }
   );
   if (!r.matchedCount) fail(409, "This trip has already been rated.");
   const ride = await col("rides").findOne({ _id: toId(req.params.id) });
   notify(ride.driverEmail, { title: `${ride.riderName.split(" ")[0]} rated you ${Math.round(rating)}★`, body: tip ? `They also tipped you ৳${tip}.` : `${ride.pickup.name} → ${ride.dropoff.name}`, url: "/dashboard/earnings" });
+  res.json({ ok: true, tip });
+}));
+
+// Tip after the trip (once, within 7 days)
+app.patch("/rides/:id/tip", route(async (req, res) => {
+  const tip = Math.round(Number(req.body.tip));
+  if (!(tip >= 10 && tip <= 1000)) fail(400, "Tips are between ৳10 and ৳1,000.");
+  const ride = await col("rides").findOne({ _id: toId(req.params.id), riderEmail: email(req.body.riderEmail), status: "completed" });
+  if (!ride) fail(404, "Trip not found.");
+  if (ride.tip) fail(409, "You've already tipped for this trip.");
+  if (Date.now() - new Date(ride.completedAt).getTime() > 7 * 864e5) fail(409, "Tips can be added up to 7 days after the trip.");
+  await col("rides").updateOne({ _id: ride._id, tip: { $exists: false } }, { $set: { tip, tipLaterAt: now() } });
+  notify(ride.driverEmail, { title: `${ride.riderName.split(" ")[0]} sent you a ৳${tip} tip`, body: `For the trip ${ride.pickup.name} → ${destName(ride)}.`, url: "/dashboard/earnings" });
   res.json({ ok: true, tip });
 }));
 
@@ -1430,9 +1539,12 @@ async function driverMoney(addr) {
   const fees = await col("rides").find({ driverEmail: addr, status: "cancelled", cancelFee: { $gt: 0 } }).limit(5000).toArray();
   const fares = sum(done, fareEarned) + sum(fees, (r) => r.cancelFee);
   const tips = sum(done, (r) => r.tip || 0);
-  const commission = Math.round((fares * COMMISSION_PCT) / 100);
+  const tolls = sum(done, (r) => r.toll || 0); // passed straight to the toll plaza, so no commission
+  const commission = Math.round(((fares - tolls) * COMMISSION_PCT) / 100);
+  const bonuses = sum(await col("bonuses").find({ driverEmail: addr }).limit(5000).toArray(), (x) => x.amount);
   const paidOut = sum(await col("payouts").find({ driverEmail: addr }).limit(5000).toArray(), (p) => p.amount);
-  return { done, fees, fares, tips, commission, net: fares - commission + tips, paidOut, balance: fares - commission + tips - paidOut };
+  const net = fares - commission + tips + bonuses;
+  return { done, fees, fares, tips, tolls, bonuses, commission, net, paidOut, balance: net - paidOut };
 }
 const sum = (rides, f) => rides.reduce((s, r) => s + f(r), 0);
 const avg = (rides, key) => {
@@ -1444,12 +1556,16 @@ app.get("/stats/driver/:email", route(async (req, res) => {
   const addr = email(req.params.email);
   const m = await driverMoney(addr);
   // Riders see a driver's rating and trip count only; earnings are for the driver and admins.
-  if (!req.auth || (req.auth.email !== addr && !(await amAdmin(req)))) return res.json({ trips: m.done.length, ...avg(m.done, "rating") });
+  const compliments = {};
+  m.done.forEach((r) => (r.compliments || []).forEach((c) => { compliments[c] = (compliments[c] || 0) + 1; }));
+  const badges = Object.entries(compliments).sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, label: COMPLIMENTS[id], count }));
+  if (!req.auth || (req.auth.email !== addr && !(await amAdmin(req)))) return res.json({ trips: m.done.length, ...avg(m.done, "rating"), badges: badges.slice(0, 3) });
   const todays = m.done.filter((r) => dhakaDate(r.completedAt) === today());
   const todayFees = m.fees.filter((r) => dhakaDate(r.cancelledAt) === today());
   res.json({
     trips: m.done.length, earnings: m.fares + m.tips, tips: m.tips, fees: sum(m.fees, (r) => r.cancelFee),
     commissionPct: COMMISSION_PCT, commission: m.commission, net: m.net, paidOut: m.paidOut, balance: m.balance,
+    bonuses: m.bonuses, tolls: m.tolls, badges,
     todayTrips: todays.length, todayEarnings: sum(todays, (r) => fareEarned(r) + (r.tip || 0)) + sum(todayFees, (r) => r.cancelFee),
     ...avg(m.done, "rating"), ...(await driverWeek(addr, m)),
   });
@@ -1512,7 +1628,10 @@ app.get("/stats/admin", route(async (req, res) => {
     pendingVehicles: await col("vehicles").countDocuments({ status: "pending" }),
     rides: rides.length, activeRides: rides.filter((r) => ACTIVE_RIDE.includes(r.status)).length,
     scheduled: rides.filter((r) => r.status === "scheduled").length,
-    completed: done.length, revenue: sum(done, fareEarned), discounts: sum(done, (r) => (r.discount || 0) + (r.creditUsed || 0)),
+    completed: done.length, revenue: sum(done, fareEarned), discounts: sum(done, (r) => (r.discount || 0) + (r.creditUsed || 0) + (r.plusDiscount || 0)),
+    plusMembers: users.filter(plusActive).length,
+    plusRevenue: sum(await col("plusPayments").find({}).limit(20000).toArray(), (p) => p.amount),
+    pendingLicences: users.filter((u) => u.role === "driver" && u.licenceDocId && (u.licenceStatus || "pending") === "pending").length,
     // Same per-driver rounding as the payouts page, cancellation fees included
     commission: await (async () => {
       let total = 0;
@@ -1663,7 +1782,9 @@ app.post("/documents", route(async (req, res) => {
   const r = await col("documents").insertOne(doc);
   if (kind === "licence") {
     if (u.licenceDocId) await col("documents").deleteOne({ _id: toId(u.licenceDocId) });
-    await col("users").updateOne({ _id: u._id }, { $set: { licenceDocId: String(r.insertedId), licenceExpiry: expiresAt }, $unset: { licenceWarned: "" } });
+    await col("users").updateOne({ _id: u._id }, { $set: { licenceDocId: String(r.insertedId), licenceExpiry: expiresAt, licenceStatus: "pending" }, $unset: { licenceWarned: "", licenceReason: "" } });
+    const admins = (await col("users").find({ role: "admin" }).limit(50).toArray()).filter(isAdmin).map((x) => x.email);
+    notify(admins, { title: "Licence to check", body: `${u.name} uploaded a driving licence.`, url: "/dashboard/licences" });
   }
   res.status(201).json({ _id: r.insertedId, kind, expiresAt, createdAt: doc.createdAt });
 }));
@@ -1909,6 +2030,289 @@ app.patch("/vehicles/:id/registration", route(async (req, res) => {
   if (!d) fail(400, "Upload the registration paper photo again.");
   await col("vehicles").updateOne({ _id: v._id }, { $set: { registrationDocId: String(d._id), registrationExpiry: d.expiresAt }, $unset: { expiryWarned: "" } });
   res.json(await col("vehicles").findOne({ _id: v._id }));
+}));
+
+// ---------------------------------------------------------------------------
+// Admin: why trips get cancelled
+// ---------------------------------------------------------------------------
+app.get("/admin/cancellations", route(async (req, res) => {
+  await requireRole(req.query.admin, "admin");
+  const days = Math.max(1, Math.min(90, Number(req.query.days) || 30));
+  const since = new Date(Date.now() - days * 864e5).toISOString();
+  const list = await col("cancellations").find({ at: { $gte: since } }).limit(20000).toArray();
+  const out = {};
+  for (const role of ["rider", "driver"]) {
+    const mine = list.filter((c) => c.role === role);
+    out[role] = Object.entries(CANCEL_REASONS[role]).map(([code, label]) => ({ code, label, count: mine.filter((c) => c.code === code).length }))
+      .filter((x) => x.count).sort((a, b) => b.count - a.count);
+    out[`${role}Total`] = mine.length;
+  }
+  res.json({ days, ...out });
+}));
+
+// ---------------------------------------------------------------------------
+// Admin: check drivers' licences
+// ---------------------------------------------------------------------------
+app.get("/admin/licences", route(async (req, res) => {
+  await requireRole(req.query.admin, "admin");
+  const status = ["pending", "verified", "rejected"].includes(req.query.status) ? req.query.status : "pending";
+  const list = await col("users").find({ role: "driver", licenceDocId: { $exists: true } }).limit(2000).toArray();
+  res.json(list.filter((u) => (u.licenceStatus || "pending") === status).map((u) => ({
+    email: u.email, name: u.name, phone: u.phone || "", photo: u.photo || "", licenceDocId: u.licenceDocId,
+    licenceExpiry: u.licenceExpiry || null, licenceStatus: u.licenceStatus || "pending", licenceReason: u.licenceReason || "", createdAt: u.createdAt,
+  })));
+}));
+// {admin, status: verified|rejected, reason}
+app.patch("/admin/licences/:target", route(async (req, res) => {
+  await requireRole(req.body.admin, "admin");
+  const u = await requireRole(req.params.target, "driver");
+  if (!u.licenceDocId) fail(409, "This driver hasn't uploaded a licence.");
+  const status = req.body.status;
+  if (!["verified", "rejected"].includes(status)) fail(400, "Choose verified or rejected.");
+  const reason = String(req.body.reason || "").trim().slice(0, 200);
+  if (status === "rejected" && reason.length < 3) fail(400, "Say why, so the driver can fix it.");
+  await col("users").updateOne({ _id: u._id }, { $set: { licenceStatus: status, licenceReason: status === "rejected" ? reason : "", licenceCheckedAt: now() } });
+  if (status === "rejected" && u.online && !(await driverBusy(u.email))) await goOffline(u);
+  notify(u.email, status === "verified"
+    ? { title: "Licence verified", body: "Jatrify checked your driving licence. Fleet owners can now approve you.", url: "/dashboard/vehicle" }
+    : { title: "Licence not accepted", body: `${reason}. Upload it again on the My vehicle page.`, url: "/dashboard/vehicle" });
+  res.json(publicUser(await col("users").findOne({ _id: u._id })));
+}));
+
+// ---------------------------------------------------------------------------
+// Driver bonuses (quests): "Finish 15 trips this week, get ৳300"
+// ---------------------------------------------------------------------------
+async function questProgress(q, driverEmail) {
+  const rides = await col("rides").find({ driverEmail, status: "completed", completedAt: { $gte: q.startsAt, $lte: q.endsAt } }).limit(5000).toArray();
+  return rides.filter((r) => !q.types || !q.types.length || q.types.includes(r.type)).length;
+}
+async function checkQuests(driverEmail) {
+  const at = now();
+  const quests = await col("quests").find({ active: true, startsAt: { $lte: at }, endsAt: { $gte: at } }).limit(50).toArray();
+  for (const q of quests) {
+    if (await col("bonuses").findOne({ questId: String(q._id), driverEmail })) continue;
+    if ((await questProgress(q, driverEmail)) < q.target) continue;
+    await col("bonuses").insertOne({ questId: String(q._id), driverEmail, amount: q.reward, title: q.title, createdAt: now() });
+    notify(driverEmail, { title: `Bonus earned: ৳${q.reward}`, body: `You finished "${q.title}". It's added to your earnings.`, url: "/dashboard/earnings" });
+  }
+}
+app.get("/quests", route(async (req, res) => {
+  const u = await requireRole(req.query.driver, "driver");
+  const at = now();
+  const quests = await col("quests").find({ active: true, endsAt: { $gte: at } }).limit(50).toArray();
+  const out = [];
+  for (const q of quests) {
+    const done = q.startsAt <= at ? await questProgress(q, u.email) : 0;
+    const bonus = await col("bonuses").findOne({ questId: String(q._id), driverEmail: u.email });
+    out.push({ _id: q._id, title: q.title, target: q.target, reward: q.reward, types: q.types || [], startsAt: q.startsAt, endsAt: q.endsAt, done: Math.min(done, q.target), earned: !!bonus });
+  }
+  const earned = await col("bonuses").find({ driverEmail: u.email }).sort({ createdAt: -1 }).limit(20).toArray();
+  res.json({ quests: out, bonuses: earned });
+}));
+app.get("/admin/quests", route(async (req, res) => {
+  await requireRole(req.query.admin, "admin");
+  const quests = await col("quests").find({}).sort({ createdAt: -1 }).limit(100).toArray();
+  for (const q of quests) { const b = await col("bonuses").find({ questId: String(q._id) }).limit(10000).toArray(); q.winners = b.length; q.paid = sum(b, (x) => x.amount); }
+  res.json(quests);
+}));
+// {admin, title, target, reward, days, types}
+app.post("/admin/quests", route(async (req, res) => {
+  const admin = await requireRole(req.body.admin, "admin");
+  const title = String(req.body.title || "").trim().slice(0, 80);
+  const target = Math.round(Number(req.body.target));
+  const reward = Math.round(Number(req.body.reward));
+  const days = Math.round(Number(req.body.days));
+  const types = Array.isArray(req.body.types) ? req.body.types.filter((t) => typesById[t]) : [];
+  if (title.length < 3) fail(400, "Give the bonus a title.");
+  if (!(target >= 1 && target <= 500)) fail(400, "Trips needed must be between 1 and 500.");
+  if (!(reward >= 10 && reward <= 20000)) fail(400, "The reward must be between ৳10 and ৳20,000.");
+  if (!(days >= 1 && days <= 31)) fail(400, "Bonuses last 1 to 31 days.");
+  const q = { title, target, reward, types, days, startsAt: now(), endsAt: new Date(Date.now() + days * 864e5).toISOString(), active: true, by: admin.email, createdAt: now() };
+  const r = await col("quests").insertOne(q);
+  const drivers = (await col("users").find({ role: "driver" }).limit(5000).toArray()).map((d) => d.email);
+  notify(drivers, { title: `New bonus: ৳${reward}`, body: `${title}: finish ${target} trips in ${days} day${days > 1 ? "s" : ""}.`, url: "/dashboard/earnings" });
+  res.status(201).json({ ...q, _id: r.insertedId });
+}));
+app.patch("/admin/quests/:id", route(async (req, res) => {
+  await requireRole(req.body.admin, "admin");
+  const r = await col("quests").updateOne({ _id: toId(req.params.id) }, { $set: { active: false, endedAt: now() } });
+  if (!r.matchedCount) fail(404, "Bonus not found.");
+  res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------------------
+// Gift cards: codes that add Jatrify credit
+// ---------------------------------------------------------------------------
+const giftCode = () => `GIFT-${crypto.randomBytes(2).toString("hex").toUpperCase()}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+app.get("/admin/gifts", route(async (req, res) => {
+  await requireRole(req.query.admin, "admin");
+  res.json((await col("gifts").find({}).sort({ createdAt: -1 }).limit(200).toArray()).map(({ redeemedBy, ...g }) => ({ ...g, uses: (redeemedBy || []).length })));
+}));
+// {admin, amount, maxUses, days, note, code?}
+app.post("/admin/gifts", route(async (req, res) => {
+  const admin = await requireRole(req.body.admin, "admin");
+  const amount = Math.round(Number(req.body.amount));
+  const maxUses = Math.round(Number(req.body.maxUses) || 1);
+  const days = Math.round(Number(req.body.days) || 90);
+  if (!(amount >= 10 && amount <= 5000)) fail(400, "Gift cards are worth ৳10 to ৳5,000.");
+  if (!(maxUses >= 1 && maxUses <= 1000)) fail(400, "A code can be used 1 to 1,000 times.");
+  if (!(days >= 1 && days <= 365)) fail(400, "Gift cards last 1 to 365 days.");
+  let code = String(req.body.code || "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "");
+  if (code && !/^[A-Z0-9-]{5,20}$/.test(code)) fail(400, "Codes are 5 to 20 letters, numbers or dashes.");
+  code = code || giftCode();
+  if (await col("gifts").findOne({ code })) fail(409, "That code already exists.");
+  const g = { code, amount, maxUses, note: String(req.body.note || "").trim().slice(0, 100), expiresAt: new Date(Date.now() + days * 864e5).toISOString(), active: true, redeemedBy: [], by: admin.email, createdAt: now() };
+  const r = await col("gifts").insertOne(g);
+  res.status(201).json({ ...g, _id: r.insertedId, uses: 0 });
+}));
+app.patch("/admin/gifts/:id", route(async (req, res) => {
+  await requireRole(req.body.admin, "admin");
+  const r = await col("gifts").updateOne({ _id: toId(req.params.id) }, { $set: { active: false } });
+  if (!r.matchedCount) fail(404, "Gift card not found.");
+  res.json({ ok: true });
+}));
+// {email, code}
+app.post("/gifts/redeem", route(async (req, res) => {
+  const u = await getUser(req.body.email);
+  const code = String(req.body.code || "").trim().toUpperCase();
+  const g = await col("gifts").findOne({ code });
+  if (!g || !g.active) fail(404, "That gift code isn't valid.");
+  if (new Date(g.expiresAt).getTime() < Date.now()) fail(410, "That gift code has expired.");
+  if ((g.redeemedBy || []).includes(u.email)) fail(409, "You've already used this code.");
+  if ((g.redeemedBy || []).length >= g.maxUses) fail(409, "This code has been fully used.");
+  const r = await col("gifts").updateOne({ _id: g._id, redeemedBy: { $ne: u.email } }, { $push: { redeemedBy: u.email } });
+  if (!r.matchedCount) fail(409, "You've already used this code.");
+  await col("users").updateOne({ _id: u._id }, { $inc: { credit: g.amount } });
+  res.json({ amount: g.amount, credit: (u.credit || 0) + g.amount });
+}));
+
+// ---------------------------------------------------------------------------
+// Jatrify Plus: ৳299 for 30 days. No busy-time prices and 10% off (up to ৳50) every trip.
+// Payment is a demo bKash transaction ID, like ride payments.
+// ---------------------------------------------------------------------------
+app.post("/plus/join", route(async (req, res) => {
+  const u = await getUser(req.body.email);
+  const txn = String(req.body.transactionId || "").trim().toUpperCase();
+  if (!/^[A-Z0-9]{8,12}$/.test(txn)) fail(400, "Enter the 8–12 character bKash Transaction ID.");
+  const from = plusActive(u) ? new Date(u.plusUntil).getTime() : Date.now();
+  const plusUntil = new Date(from + 30 * 864e5).toISOString();
+  await col("users").updateOne({ _id: u._id }, { $set: { plusUntil } });
+  await col("plusPayments").insertOne({ email: u.email, amount: PLUS_PRICE, transactionId: txn, until: plusUntil, createdAt: now() });
+  notify(u.email, { title: "Welcome to Jatrify Plus", body: `No busy-time prices and ${PLUS_OFF_PCT}% off every trip until ${plusUntil.slice(0, 10)}.`, url: "/dashboard/plus" });
+  res.json(publicUser({ ...u, plusUntil }));
+}));
+app.get("/plus", route(async (req, res) => {
+  const u = await getUser(req.query.email);
+  const saved = sum(await col("rides").find({ riderEmail: u.email, status: "completed", plusDiscount: { $gt: 0 } }).limit(5000).toArray(), (r) => r.plusDiscount);
+  res.json({ price: PLUS_PRICE, offPct: PLUS_OFF_PCT, offMax: PLUS_OFF_MAX, active: plusActive(u), until: u.plusUntil || null, saved });
+}));
+
+// ---------------------------------------------------------------------------
+// Family and business accounts: one person or company pays for others' trips
+// ---------------------------------------------------------------------------
+const GROUP_MAX = { family: 10, business: 200 };
+async function groupSummary(g) {
+  const since = new Date(monthStart()).toISOString();
+  const rides = await col("rides").find({ "group.id": String(g._id), status: "completed", completedAt: { $gte: since } }).limit(10000).toArray();
+  const by = {};
+  rides.forEach((r) => { by[r.riderEmail] = (by[r.riderEmail] || 0) + r.fare; });
+  return { ...g, monthSpent: sum(rides, (r) => r.fare), monthTrips: rides.length, members: (g.members || []).map((m) => ({ ...m, monthSpent: by[m.email] || 0 })), ownerMonthSpent: by[g.ownerEmail] || 0 };
+}
+async function ownGroup(id, ownerEmail) {
+  const g = await col("groups").findOne({ _id: toId(id) });
+  if (!g || g.ownerEmail !== email(ownerEmail)) fail(404, "Account not found.");
+  return g;
+}
+app.get("/groups", route(async (req, res) => {
+  const u = await getUser(req.query.email);
+  const owned = await col("groups").find({ ownerEmail: u.email }).limit(10).toArray();
+  const all = await col("groups").find({}).limit(5000).toArray();
+  const memberOf = all.filter((g) => (g.members || []).some((m) => m.email === u.email && m.status !== "removed")).map((g) => {
+    const m = g.members.find((x) => x.email === u.email);
+    return { _id: g._id, type: g.type, name: g.name, ownerName: g.ownerName, ownerEmail: g.ownerEmail, status: m.status, limit: m.limit || 0 };
+  });
+  res.json({ owned: await Promise.all(owned.map(groupSummary)), memberOf });
+}));
+// {email, type, name}
+app.post("/groups", route(async (req, res) => {
+  const u = await getUser(req.body.email);
+  const type = req.body.type === "business" ? "business" : "family";
+  const name = String(req.body.name || "").trim().slice(0, 60) || (type === "family" ? `${u.name.split(" ")[0]}'s family` : "");
+  if (type === "business" && name.length < 2) fail(400, "Enter the company name.");
+  const mine = await col("groups").find({ ownerEmail: u.email, type }).limit(5).toArray();
+  if (type === "family" && mine.length) fail(409, "You already have a family account.");
+  if (type === "business" && mine.length >= 3) fail(409, "You can manage up to 3 business accounts.");
+  const g = { type, name, ownerEmail: u.email, ownerName: u.name, billingEmail: String(req.body.billingEmail || u.email).trim().toLowerCase().slice(0, 120), members: [], due: 0, paidTotal: 0, createdAt: now() };
+  const r = await col("groups").insertOne(g);
+  res.status(201).json(await groupSummary({ ...g, _id: r.insertedId }));
+}));
+// {email (owner), member, limit}
+app.post("/groups/:id/invite", route(async (req, res) => {
+  const g = await ownGroup(req.params.id, req.body.email);
+  const target = email(req.body.member);
+  const m = await col("users").findOne({ email: target });
+  if (!m) fail(404, "No Jatrify account uses that email. Ask them to sign up first.");
+  if (target === g.ownerEmail) fail(400, "You're already the account owner.");
+  const members = (g.members || []).filter((x) => x.status !== "removed");
+  if (members.some((x) => x.email === target)) fail(409, `${m.name} is already invited.`);
+  if (members.length >= GROUP_MAX[g.type]) fail(409, "This account is full.");
+  const limit = Math.max(0, Math.round(Number(req.body.limit) || 0));
+  const member = { email: target, name: m.name, status: "invited", limit: g.type === "family" ? limit : 0, invitedAt: now() };
+  await col("groups").updateOne({ _id: g._id }, { $set: { members: [...(g.members || []).filter((x) => x.email !== target), member] } });
+  notify(target, { title: g.type === "family" ? `${g.ownerName} added you to their family` : `${g.name} invited you to ride on its account`, body: g.type === "family" ? "Accept to have your trips paid by them." : "Accept to book work trips paid by the company.", url: "/dashboard/groups" });
+  res.status(201).json(await groupSummary(await col("groups").findOne({ _id: g._id })));
+}));
+// {email (member), accept}
+app.patch("/groups/:id/respond", route(async (req, res) => {
+  const addr = email(req.body.email);
+  const g = await col("groups").findOne({ _id: toId(req.params.id) });
+  const m = g && (g.members || []).find((x) => x.email === addr && x.status === "invited");
+  if (!m) fail(404, "Invite not found.");
+  m.status = req.body.accept ? "active" : "removed";
+  if (req.body.accept) m.joinedAt = now();
+  await col("groups").updateOne({ _id: g._id }, { $set: { members: g.members } });
+  if (req.body.accept) notify(g.ownerEmail, { title: `${m.name} joined ${g.name}`, body: "Their trips can now be billed to this account.", url: "/dashboard/groups" });
+  res.json({ ok: true, status: m.status });
+}));
+// {email (owner), member, limit?, remove?}
+app.patch("/groups/:id/members", route(async (req, res) => {
+  const g = await ownGroup(req.params.id, req.body.email);
+  const m = (g.members || []).find((x) => x.email === email(req.body.member) && x.status !== "removed");
+  if (!m) fail(404, "Member not found.");
+  if (req.body.remove) m.status = "removed";
+  if (req.body.limit !== undefined) m.limit = Math.max(0, Math.round(Number(req.body.limit) || 0));
+  await col("groups").updateOne({ _id: g._id }, { $set: { members: g.members } });
+  res.json(await groupSummary(await col("groups").findOne({ _id: g._id })));
+}));
+app.post("/groups/:id/leave", route(async (req, res) => {
+  const addr = email(req.body.email);
+  const g = await col("groups").findOne({ _id: toId(req.params.id) });
+  const m = g && (g.members || []).find((x) => x.email === addr && x.status !== "removed");
+  if (!m) fail(404, "You're not part of this account.");
+  m.status = "removed";
+  await col("groups").updateOne({ _id: g._id }, { $set: { members: g.members } });
+  res.json({ ok: true });
+}));
+// {email (owner), transactionId}: pay the bill (demo bKash)
+app.post("/groups/:id/settle", route(async (req, res) => {
+  const g = await ownGroup(req.params.id, req.body.email);
+  if (!(g.due > 0)) fail(409, "Nothing to pay right now.");
+  const txn = String(req.body.transactionId || "").trim().toUpperCase();
+  if (!/^[A-Z0-9]{8,12}$/.test(txn)) fail(400, "Enter the 8–12 character bKash Transaction ID.");
+  await col("groups").updateOne({ _id: g._id }, { $set: { due: 0, lastPaidAt: now() }, $inc: { paidTotal: g.due } });
+  await col("groupPayments").insertOne({ groupId: String(g._id), amount: g.due, transactionId: txn, by: g.ownerEmail, createdAt: now() });
+  res.json(await groupSummary(await col("groups").findOne({ _id: g._id })));
+}));
+// Trips for a month (YYYY-MM), for the owner's report
+app.get("/groups/:id/report", route(async (req, res) => {
+  const g = await ownGroup(req.params.id, req.query.email);
+  const month = /^\d{4}-\d{2}$/.test(req.query.month || "") ? req.query.month : dhakaToday().slice(0, 7);
+  const from = new Date(`${month}-01T00:00:00+06:00`);
+  const to = new Date(from); to.setMonth(to.getMonth() + 1);
+  const rides = await col("rides").find({ "group.id": String(g._id), status: "completed", completedAt: { $gte: from.toISOString(), $lt: to.toISOString() } }).limit(10000).toArray();
+  res.json({ month, name: g.name, type: g.type, total: sum(rides, (r) => r.fare), rides: rides.sort((a, b) => (a.completedAt < b.completedAt ? -1 : 1)).map((r) => ({
+    _id: r._id, date: r.completedAt, rider: r.riderName, riderEmail: r.riderEmail, from: r.pickup.name, to: destName(r), type: r.typeName, km: r.km, fare: r.fare, note: r.tripNote || "",
+  })) });
 }));
 
 async function ensureDefaults() {
