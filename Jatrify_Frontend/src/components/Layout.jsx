@@ -129,8 +129,7 @@ export function Footer() {
           </div>
         </div>
         <div className="footer-bottom">
-          <span>© {new Date().getFullYear()} Jatrify.</span>
-          <span>{t("Map data © OpenStreetMap contributors")}</span>
+          <span>© {new Date().getFullYear()} Jatrify Technologies Inc.</span>
         </div>
       </div>
     </footer>
